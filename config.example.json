@@ -17,6 +17,10 @@
   "db": {
     "vacuumOnStartup": false,
     "incrementalVacuumPages": 1024,
+    "mmapSizeMB": 2047,
+    "cacheSizeMB": 64,
+    "busyTimeoutMs": 5000,
+    "_comment_readCache": "SERVER read-only connection tuning, applied as PRAGMAs on every pooled connection at server startup (restart to change; the ingestor ignores these). mmapSizeMB: memory-mapped read window, shared by all connections through the OS page cache (default 2047; values above 2047 are clamped because the bundled SQLite build caps mmap just under 2 GiB). cacheSizeMB: private SQLite page cache PER pooled connection; the server pools 4 connections, so worst-case memory is 4x this value (default 64 — raise it on hosts with spare RAM, e.g. 512 on a 32 GB box; max 4096). busyTimeoutMs: how long a read waits on a lock held by the ingestor before failing with SQLITE_BUSY (default 5000). Values in effect are shown on the Perf page under 'SQLite (WAL + Read Cache)'.",
     "load": {
       "chunkSize": 10000,
       "_comment": "chunkSize: rows fetched per chunk by PacketStore.LoadChunked during startup (#1009). Default 10000. Lower values surface the early-HTTP-readiness signal sooner (the listener binds after the first chunk) at the cost of more SQL round-trips. Higher values reduce per-chunk overhead but delay first-chunk readiness. The X-CoreScope-Load-Status response header reports loading|ready and progress=<rows> until the load completes."

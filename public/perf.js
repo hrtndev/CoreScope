@@ -72,6 +72,62 @@ if (typeof window !== 'undefined') {
   window.detectPerfAnomalies = detectPerfAnomalies;
 }
 
+// sqliteReadCacheCards — pure, testable.
+// Turns the read-pool tuning fields of /api/perf/sqlite into card data:
+// [{ value, label, level: null|'warn'|'bad', title }]. Returns [] when the
+// server predates these fields so the page still renders against it.
+var MIB = 1024 * 1024;
+function fmtMiB(bytes) {
+  return Math.round((Number(bytes) || 0) / MIB).toLocaleString('en-US') + ' MB';
+}
+function sqliteReadCacheCards(s) {
+  if (!s || s.mmapSizeBytes == null) return [];
+  var mmap = Number(s.mmapSizeBytes) || 0;
+  var mmapCfg = Number(s.mmapConfiguredBytes) || 0;
+  var perConn = Number(s.cacheSizeBytesPerConn) || 0;
+  var conns = Number(s.poolConns) || 0;
+  var busy = Number(s.busyTimeoutMs) || 0;
+  var dbBytes = (Number(s.pageCount) || 0) * (Number(s.pageSize) || 0);
+
+  var cards = [];
+  var mmapLow = mmap === 0 || mmap < mmapCfg;
+  cards.push({
+    value: fmtMiB(mmap),
+    label: 'mmap (active)',
+    level: mmapLow ? 'warn' : null,
+    title: 'Memory-mapped read window in effect. Configured: ' + fmtMiB(mmapCfg) +
+      (mmapLow ? ' — SQLite applied less than requested (or mmap is off).' : '') +
+      ' Pages outside it are fetched with read syscalls (see Disk I/O (server process) → Syscalls Read).',
+  });
+  cards.push({
+    value: fmtMiB(perConn) + ' × ' + conns,
+    label: 'Page Cache / Conn',
+    level: null,
+    title: 'Private SQLite page cache per pooled connection. Worst-case total: ' + fmtMiB(perConn * conns) + '.',
+  });
+  cards.push({
+    value: busy.toLocaleString('en-US') + ' ms',
+    label: 'Busy Timeout',
+    level: busy === 0 ? 'bad' : null,
+    title: busy === 0
+      ? 'busy_timeout is 0: reads fail immediately with SQLITE_BUSY when the ingestor holds a lock.'
+      : 'How long a read waits on a lock before returning SQLITE_BUSY.',
+  });
+  if (dbBytes > 0) {
+    var pct = Math.min(100, mmap / dbBytes * 100);
+    cards.push({
+      value: (pct >= 100 ? '100' : pct.toFixed(1)) + '%',
+      label: 'DB in mmap',
+      level: null,
+      title: 'Share of the ' + fmtMiB(dbBytes) + ' database covered by the mmap window.',
+    });
+  }
+  return cards;
+}
+if (typeof window !== 'undefined') {
+  window.sqliteReadCacheCards = sqliteReadCacheCards;
+}
+
 function renderVersionCard(health) {
   if (!health || (!health.version && !health.commit)) return '';
   var ver = health.version && health.version !== 'unknown' ? health.version : null;
@@ -233,12 +289,19 @@ function renderVersionCard(health) {
         const walFlag = walMB > 100 ? ' <svg class="ph-icon" aria-hidden="true"><use href="/icons/phosphor-sprite.svg#ph-warning"/></svg>' : '';
         const hitRate = (sqliteStats.cacheHitRate || 0) * 100;
         const hitFlag = hitRate > 0 && hitRate < 90 ? ' <svg class="ph-icon" aria-hidden="true"><use href="/icons/phosphor-sprite.svg#ph-warning"/></svg>' : '';
-        html += `<h3>SQLite (WAL + Cache Hit)</h3><div style="display:flex;gap:16px;flex-wrap:wrap;margin:8px 0;">
+        html += `<h3>SQLite (WAL + Read Cache)</h3><div style="display:flex;gap:16px;flex-wrap:wrap;margin:8px 0;">
           <div class="perf-card"><div class="perf-num">${walMB.toFixed(1)}MB${walFlag}</div><div class="perf-label">WAL Size</div></div>
           <div class="perf-card"><div class="perf-num">${(sqliteStats.pageCount || 0).toLocaleString()}</div><div class="perf-label">Page Count</div></div>
           <div class="perf-card"><div class="perf-num">${sqliteStats.pageSize || 0}</div><div class="perf-label">Page Size</div></div>
-          <div class="perf-card"><div class="perf-num">${hitRate.toFixed(1)}%${hitFlag}</div><div class="perf-label">Cache Hit Rate</div></div>
+          <div class="perf-card" title="PacketStore row-cache hit rate (SQLite page-cache counters are not exposed by the driver)"><div class="perf-num">${hitRate.toFixed(1)}%${hitFlag}</div><div class="perf-label">Row Cache Hit</div></div>
         </div>`;
+        const rcCards = sqliteReadCacheCards(sqliteStats);
+        if (rcCards.length) {
+          const levelColor = { warn: 'var(--status-yellow)', bad: 'var(--status-red)' };
+          html += `<div style="display:flex;gap:16px;flex-wrap:wrap;margin:8px 0;">` + rcCards.map(c =>
+            `<div class="perf-card" title="${escapeHtml(c.title)}"><div class="perf-num"${c.level ? ` style="color:${levelColor[c.level]}"` : ''}>${escapeHtml(c.value)}</div><div class="perf-label">${escapeHtml(c.label)}</div></div>`
+          ).join('') + `</div>`;
+        }
       }
 
       // Cache stats

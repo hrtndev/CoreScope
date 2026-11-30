@@ -38,12 +38,33 @@ type PerfIOSample = perfio.Sample
 
 // PerfSqliteResponse holds SQLite-specific perf metrics.
 type PerfSqliteResponse struct {
-	WalSizeMB    float64 `json:"walSizeMB"`
-	WalSize      int64   `json:"walSize"`
-	PageCount    int64   `json:"pageCount"`
-	PageSize     int64   `json:"pageSize"`
-	CacheSize    int64   `json:"cacheSize"`
+	WalSizeMB float64 `json:"walSizeMB"`
+	WalSize   int64   `json:"walSize"`
+	PageCount int64   `json:"pageCount"`
+	PageSize  int64   `json:"pageSize"`
+	CacheSize int64   `json:"cacheSize"` // raw PRAGMA cache_size (negative = KiB)
+	// CacheHitRate is the PacketStore row-cache hit rate, NOT SQLite's
+	// page cache — modernc exposes no page-cache counters. Kept under this
+	// name for API compatibility; the perf page labels it "Row Cache Hit".
 	CacheHitRate float64 `json:"cacheHitRate"`
+
+	// Read-pool tuning. The *Bytes / BusyTimeoutMs values are read back
+	// from SQLite (what is actually in effect); MmapConfiguredBytes is what
+	// config.json asked for, so a silent truncation shows as a mismatch.
+	MmapSizeBytes         int64 `json:"mmapSizeBytes"`
+	MmapConfiguredBytes   int64 `json:"mmapConfiguredBytes"`
+	CacheSizeBytesPerConn int64 `json:"cacheSizeBytesPerConn"`
+	PoolConns             int   `json:"poolConns"`
+	BusyTimeoutMs         int64 `json:"busyTimeoutMs"`
+}
+
+// cacheSizeBytes converts a PRAGMA cache_size value to bytes: negative
+// values are KiB, positive values are a page count.
+func cacheSizeBytes(pragma, pageSize int64) int64 {
+	if pragma < 0 {
+		return -pragma * 1024
+	}
+	return pragma * pageSize
 }
 
 // procIOSample is a snapshot of /proc/self/io counters.
@@ -246,7 +267,8 @@ func readIngestorIOSample() *PerfIOSample {
 	return st.ProcIO
 }
 
-// handlePerfSqlite returns SQLite WAL size + cache hit-rate stats.
+// handlePerfSqlite returns SQLite WAL size, read-pool tuning and the
+// row-cache hit rate.
 func (s *Server) handlePerfSqlite(w http.ResponseWriter, r *http.Request) {
 	resp := PerfSqliteResponse{}
 	if s.db != nil && s.db.conn != nil {
@@ -255,9 +277,17 @@ func (s *Server) handlePerfSqlite(w http.ResponseWriter, r *http.Request) {
 		_ = s.db.conn.QueryRow("PRAGMA page_size").Scan(&pageSize)
 		var cacheSize int64
 		_ = s.db.conn.QueryRow("PRAGMA cache_size").Scan(&cacheSize)
+		var mmapSize, busyTimeout int64
+		_ = s.db.conn.QueryRow("PRAGMA mmap_size").Scan(&mmapSize)
+		_ = s.db.conn.QueryRow("PRAGMA busy_timeout").Scan(&busyTimeout)
 		resp.PageCount = pageCount
 		resp.PageSize = pageSize
 		resp.CacheSize = cacheSize
+		resp.MmapSizeBytes = mmapSize
+		resp.MmapConfiguredBytes = s.db.readOpts.MmapSizeBytes
+		resp.CacheSizeBytesPerConn = cacheSizeBytes(cacheSize, pageSize)
+		resp.PoolConns = readPoolMaxOpen
+		resp.BusyTimeoutMs = busyTimeout
 
 		// Cache hit rate: derived from PacketStore cache (rw_cache). We don't
 		// have a direct SQLite cache counter via the modernc driver, so we

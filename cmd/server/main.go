@@ -21,6 +21,7 @@ import (
 
 	"github.com/gorilla/mux"
 	"github.com/meshcore-analyzer/admindb"
+	"github.com/meshcore-analyzer/dbconfig"
 	"github.com/meshcore-analyzer/dbschema"
 	"github.com/meshcore-analyzer/pprofconfig"
 )
@@ -251,8 +252,17 @@ func main() {
 	// deliberately without an observations table) aren't slowed down.
 	waitForObservationsTable(resolvedDB)
 
-	// Open database
-	database, err := OpenDB(resolvedDB)
+	// Open database (read-only pool, tuned from config.json "db")
+	if cfg.DB.MmapSizeClamped() {
+		log.Printf("[db] mmapSizeMB=%d exceeds the SQLite build limit; clamped to %d", cfg.DB.MmapSizeMB, dbconfig.MaxMmapSizeMB)
+	}
+	if cfg.DB.CacheSizeClamped() {
+		log.Printf("[db] cacheSizeMB=%d exceeds the maximum; clamped to %d", cfg.DB.CacheSizeMB, dbconfig.MaxCacheSizeMB)
+	}
+	readOpts := ReadConnOptionsFromConfig(cfg.DB)
+	log.Printf("[db] read pool: conns=%d mmap=%dMB cache=%dMB/conn busy_timeout=%dms",
+		readPoolMaxOpen, readOpts.MmapSizeBytes>>20, readOpts.CacheSizeKiB>>10, readOpts.BusyTimeoutMs)
+	database, err := OpenDBWithOptions(resolvedDB, readOpts)
 	if err != nil {
 		log.Fatalf("[db] failed to open %s: %v", resolvedDB, err)
 	}
