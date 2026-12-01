@@ -73,7 +73,7 @@ RUN CGO_ENABLED=0 GOOS=${TARGETOS} GOARCH=${TARGETARCH} \
 # Runtime image
 FROM alpine:3.20
 
-RUN apk add --no-cache mosquitto mosquitto-clients supervisor caddy wget sqlite
+RUN apk add --no-cache mosquitto mosquitto-clients supervisor caddy wget sqlite zstd
 
 WORKDIR /app
 
@@ -90,6 +90,11 @@ COPY config.example.json channel-rainbow.json ./
 # script ships in-image:
 #   docker exec <container> /app/scripts/set-infra.sh /app/data/meshcore.db <prefix> on
 COPY scripts/set-infra.sh ./scripts/set-infra.sh
+
+# Pre-update backup hook (Watchtower lifecycle hook) and restore CLI —
+# see docs/backups.md. Both run INSIDE the container for the same reason.
+COPY scripts/backup/pre-update-backup.sh scripts/backup/restore-backup.sh ./scripts/
+RUN chmod +x ./scripts/pre-update-backup.sh ./scripts/restore-backup.sh
 
 # Bake git commit SHA — manage.sh and CI write .git-commit before build
 # Default to "unknown" if not provided
