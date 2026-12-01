@@ -6811,6 +6811,85 @@ console.log('\n=== live.js: node-filter URL update preserves lat/lon/zoom (#1709
   });
 }
 
+// ===== perf.js: SQLite read-cache cards =====
+{
+  console.log('\nperf.js sqliteReadCacheCards:');
+  const perfCtx = makeSandbox();
+  perfCtx.registerPage = () => {};
+  perfCtx.setInterval = () => 0;
+  perfCtx.clearInterval = () => {};
+  perfCtx.fetch = () => Promise.resolve({ json: () => Promise.resolve(null) });
+  loadInCtx(perfCtx, 'public/perf.js');
+  const cards = perfCtx.window.sqliteReadCacheCards;
+  const MiB = 1024 * 1024;
+  const healthy = {
+    pageCount: 14299508, pageSize: 4096,
+    mmapSizeBytes: 2047 * MiB, mmapConfiguredBytes: 2047 * MiB,
+    cacheSizeBytesPerConn: 512 * MiB, poolConns: 4, busyTimeoutMs: 5000,
+  };
+  const byLabel = (list, label) => list.find(c => c.label === label);
+
+  test('sqliteReadCacheCards is exposed on window', () => {
+    assert.strictEqual(typeof cards, 'function');
+  });
+
+  test('returns no cards for an older server without read-tuning fields', () => {
+    assert.deepStrictEqual(Array.from(cards(null)), []);
+    assert.deepStrictEqual(Array.from(cards({ walSizeMB: 1, pageCount: 10, pageSize: 4096 })), []);
+  });
+
+  test('healthy tuning → four cards, no warnings', () => {
+    const list = cards(healthy);
+    assert.strictEqual(list.length, 4);
+    for (const c of list) assert.strictEqual(c.level, null, c.label + ' should not warn');
+    assert.strictEqual(byLabel(list, 'mmap (active)').value, '2,047 MB');
+    assert.strictEqual(byLabel(list, 'Page Cache / Conn').value, '512 MB × 4');
+    assert.strictEqual(byLabel(list, 'Busy Timeout').value, '5,000 ms');
+  });
+
+  test('page cache card title shows worst-case total memory', () => {
+    assert.ok(/2,048 MB/.test(byLabel(cards(healthy), 'Page Cache / Conn').title));
+  });
+
+  test('mmap below configured (clamped/truncated) → warn with configured value in title', () => {
+    const c = byLabel(cards(Object.assign({}, healthy, { mmapSizeBytes: 1024 * MiB })), 'mmap (active)');
+    assert.strictEqual(c.level, 'warn');
+    assert.ok(/2,047 MB/.test(c.title), 'title should name configured value: ' + c.title);
+  });
+
+  test('mmap disabled (0) → warn', () => {
+    const c = byLabel(cards(Object.assign({}, healthy, { mmapSizeBytes: 0 })), 'mmap (active)');
+    assert.strictEqual(c.level, 'warn');
+    assert.strictEqual(c.value, '0 MB');
+  });
+
+  test('busy_timeout 0 → bad (the pre-fix DSN bug)', () => {
+    const c = byLabel(cards(Object.assign({}, healthy, { busyTimeoutMs: 0 })), 'Busy Timeout');
+    assert.strictEqual(c.level, 'bad');
+  });
+
+  test('DB-in-mmap coverage: 2 GiB of a 55.8 GB DB ≈ 3.7%', () => {
+    assert.strictEqual(byLabel(cards(healthy), 'DB in mmap').value, '3.7%');
+  });
+
+  test('DB-in-mmap coverage caps at 100% for small DBs', () => {
+    const c = byLabel(cards(Object.assign({}, healthy, { pageCount: 100 })), 'DB in mmap');
+    assert.strictEqual(c.value, '100%');
+  });
+
+  test('DB-in-mmap omitted when DB size unknown', () => {
+    const list = cards(Object.assign({}, healthy, { pageCount: 0 }));
+    assert.strictEqual(byLabel(list, 'DB in mmap'), undefined);
+    assert.strictEqual(list.length, 3);
+  });
+
+  test('perf page labels the PacketStore proxy as Row Cache Hit, not Cache Hit Rate', () => {
+    const src = fs.readFileSync('public/perf.js', 'utf8');
+    assert.ok(src.includes('Row Cache Hit'), 'expected "Row Cache Hit" label');
+    assert.ok(!src.includes('perf-label">Cache Hit Rate<'), 'misleading "Cache Hit Rate" label still present');
+  });
+}
+
 // ===== SUMMARY =====
 Promise.allSettled(pendingTests).then(() => {
   console.log(`\n${'═'.repeat(40)}`);

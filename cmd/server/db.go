@@ -50,22 +50,67 @@ type DB struct {
 	channelsCacheKey string
 	channelsCacheRes []map[string]interface{}
 	channelsCacheExp time.Time
+
+	// readOpts is the tuning the pool was opened with (reported by
+	// /api/perf/sqlite as the "configured" values).
+	readOpts ReadConnOptions
 }
 
-// OpenDB opens a read-only SQLite connection with WAL mode.
+// readPoolMaxOpen is the size of the server's read-only connection pool.
+// Each pooled connection has its own private page cache, so total
+// worst-case page-cache memory is CacheSizeKiB × readPoolMaxOpen.
+const readPoolMaxOpen = 4
+
+// ReadConnOptions tunes the server's read-only SQLite connections. Every
+// field is applied as a PRAGMA on each pooled connection via the DSN.
+type ReadConnOptions struct {
+	MmapSizeBytes int64 // PRAGMA mmap_size — shared through the OS page cache
+	CacheSizeKiB  int64 // PRAGMA cache_size(-N) — private, per connection
+	BusyTimeoutMs int   // PRAGMA busy_timeout
+}
+
+// ReadConnOptionsFromConfig converts config.json "db" settings (MiB / ms)
+// into connection options. A nil config yields the defaults.
+func ReadConnOptionsFromConfig(c *DBConfig) ReadConnOptions {
+	return ReadConnOptions{
+		MmapSizeBytes: int64(c.GetMmapSizeMB()) * 1024 * 1024,
+		CacheSizeKiB:  int64(c.GetCacheSizeMB()) * 1024,
+		BusyTimeoutMs: c.GetBusyTimeoutMs(),
+	}
+}
+
+// readOnlyDSN builds the modernc.org/sqlite DSN for the read-only pool.
+// modernc only honours `_pragma=name(value)` (plus _time_format/_txlock);
+// mattn-style keys such as `_busy_timeout=` are silently ignored, which is
+// how the server previously ran with busy_timeout=0. journal_mode is not
+// set here: WAL is persistent in the file and owned by the ingestor.
+func readOnlyDSN(path string, o ReadConnOptions) string {
+	return fmt.Sprintf("file:%s?mode=ro"+
+		"&_pragma=busy_timeout(%d)"+
+		"&_pragma=mmap_size(%d)"+
+		"&_pragma=cache_size(-%d)"+
+		"&_pragma=temp_store(MEMORY)",
+		path, o.BusyTimeoutMs, o.MmapSizeBytes, o.CacheSizeKiB)
+}
+
+// OpenDB opens the read-only pool with default tuning.
 func OpenDB(path string) (*DB, error) {
-	dsn := fmt.Sprintf("file:%s?mode=ro&_journal_mode=WAL&_busy_timeout=5000", path)
-	conn, err := sql.Open("sqlite", dsn)
+	return OpenDBWithOptions(path, ReadConnOptionsFromConfig(nil))
+}
+
+// OpenDBWithOptions opens the read-only pool with the given tuning.
+func OpenDBWithOptions(path string, opts ReadConnOptions) (*DB, error) {
+	conn, err := sql.Open("sqlite", readOnlyDSN(path, opts))
 	if err != nil {
 		return nil, err
 	}
-	conn.SetMaxOpenConns(4)
+	conn.SetMaxOpenConns(readPoolMaxOpen)
 	conn.SetMaxIdleConns(2)
 	if err := conn.Ping(); err != nil {
 		conn.Close()
 		return nil, fmt.Errorf("ping failed: %w", err)
 	}
-	d := &DB{conn: conn, path: path}
+	d := &DB{conn: conn, path: path, readOpts: opts}
 	d.detectSchema()
 	return d, nil
 }
