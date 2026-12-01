@@ -237,4 +237,131 @@ assert.strictEqual(
 assert.strictEqual(helpers.regionColorToken('#tn', '#12ABef'), '#12abef', 'saved admin color overrides automatic assignment');
 assert.match(helpers.regionColorToken('#tn', 'red'), /var\(--region-scope-auto-lightness\)/, 'invalid custom color falls back to a theme-derived automatic color');
 
+// County picker helpers — statesFromCounties, countyFeaturesForStates,
+// countiesToMultiPolygon with real-world-like county data, and
+// updateSelection for county membership.
+
+// Build a small set of county features that includes same-named counties
+// in different states (Franklin County exists in TN, KY, OH, etc.).
+var franklinTN = {
+  type: 'Feature',
+  properties: { GEOID: '47057', STUSPS: 'TN', NAME: 'Franklin', NAMELSAD: 'Franklin County' },
+  geometry: { type: 'Polygon', coordinates: [[[-87.5, 35.2], [-87.3, 35.2], [-87.3, 35.4], [-87.5, 35.4], [-87.5, 35.2]]] },
+};
+var franklinKY = {
+  type: 'Feature',
+  properties: { GEOID: '21057', STUSPS: 'KY', NAME: 'Franklin', NAMELSAD: 'Franklin County' },
+  geometry: { type: 'Polygon', coordinates: [[[-84.9, 37.7], [-84.7, 37.7], [-84.7, 37.9], [-84.9, 37.9], [-84.9, 37.7]]] },
+};
+var franklinOH = {
+  type: 'Feature',
+  properties: { GEOID: '39049', STUSPS: 'OH', NAME: 'Franklin', NAMELSAD: 'Franklin County' },
+  geometry: { type: 'Polygon', coordinates: [[[-83.4, 39.9], [-83.0, 39.9], [-83.0, 40.1], [-83.4, 40.1], [-83.4, 39.9]]] },
+};
+var davidsonTN = {
+  type: 'Feature',
+  properties: { GEOID: '47037', STUSPS: 'TN', NAME: 'Davidson', NAMELSAD: 'Davidson County' },
+  geometry: { type: 'Polygon', coordinates: [[[-87.1, 35.9], [-86.6, 35.9], [-86.6, 36.2], [-87.1, 36.2], [-87.1, 35.9]]] },
+};
+var jeffersonKY = {
+  type: 'Feature',
+  properties: { GEOID: '21089', STUSPS: 'KY', NAME: 'Jefferson', NAMELSAD: 'Jefferson County' },
+  geometry: { type: 'Polygon', coordinates: [[[-85.9, 37.9], [-85.5, 37.9], [-85.5, 38.2], [-85.9, 38.2], [-85.9, 37.9]]] },
+};
+var allCounties = [franklinTN, franklinKY, franklinOH, davidsonTN, jeffersonKY];
+
+// statesFromCounties — extracts unique state codes, sorted.
+assert.deepStrictEqual(
+  helpers.statesFromCounties(allCounties),
+  ['KY', 'OH', 'TN'],
+  'statesFromCounties extracts unique STUSPS codes sorted'
+);
+assert.deepStrictEqual(
+  helpers.statesFromCounties([]),
+  [],
+  'statesFromCounties returns empty for no features'
+);
+assert.deepStrictEqual(
+  helpers.statesFromCounties(null),
+  [],
+  'statesFromCounties handles null input'
+);
+
+// countyFeaturesForStates — filters and sorts by state, then name, then GEOID.
+var tnCounties = helpers.countyFeaturesForStates(allCounties, ['TN']);
+assert.strictEqual(tnCounties.length, 2, 'TN filter returns 2 counties');
+assert.strictEqual(tnCounties[0].properties.GEOID, '47037', 'TN counties sorted by name (Davidson before Franklin)');
+assert.strictEqual(tnCounties[1].properties.GEOID, '47057');
+
+var kyCounties = helpers.countyFeaturesForStates(allCounties, ['KY']);
+assert.strictEqual(kyCounties.length, 2, 'KY filter returns 2 counties');
+assert.strictEqual(kyCounties[0].properties.GEOID, '21057', 'KY counties sorted by name (Franklin before Jefferson)');
+assert.strictEqual(kyCounties[1].properties.GEOID, '21089');
+
+var multiState = helpers.countyFeaturesForStates(allCounties, ['TN', 'KY']);
+assert.strictEqual(multiState.length, 4, 'multi-state filter returns 4 counties');
+assert.strictEqual(multiState[0].properties.STUSPS, 'KY', 'KY comes before TN alphabetically');
+assert.strictEqual(multiState[3].properties.STUSPS, 'TN', 'TN counties come after KY');
+
+var emptyFilter = helpers.countyFeaturesForStates(allCounties, []);
+assert.strictEqual(emptyFilter.length, 0, 'empty state filter returns no counties');
+
+var noMatch = helpers.countyFeaturesForStates(allCounties, ['CA']);
+assert.strictEqual(noMatch.length, 0, 'non-existent state filter returns no counties');
+
+// countiesToMultiPolygon — combines county geometries into MultiPolygon.
+var tnMulti = helpers.countiesToMultiPolygon(tnCounties);
+assert.strictEqual(tnMulti.type, 'MultiPolygon', 'combined TN counties produce MultiPolygon');
+assert.strictEqual(tnMulti.coordinates.length, 2, 'two TN counties produce two polygon coordinate arrays');
+
+var franklinMulti = helpers.countiesToMultiPolygon([franklinTN, franklinKY, franklinOH]);
+assert.strictEqual(franklinMulti.type, 'MultiPolygon', 'same-named counties in different states produce MultiPolygon');
+assert.strictEqual(franklinMulti.coordinates.length, 3, 'three Franklin counties produce three polygon coordinate arrays');
+
+// updateSelection — add/remove county by GEOID, sorted, deduplicated.
+var sel = helpers.updateSelection([], '47057', true);
+assert.deepStrictEqual(sel, ['47057'], 'add first county');
+
+sel = helpers.updateSelection(sel, '47037', true);
+assert.deepStrictEqual(sel, ['47037', '47057'], 'add second county, sorted by GEOID');
+
+sel = helpers.updateSelection(sel, '47057', false);
+assert.deepStrictEqual(sel, ['47037'], 'remove county by GEOID');
+
+sel = helpers.updateSelection(sel, '47037', false);
+assert.deepStrictEqual(sel, [], 'remove last county');
+
+// Same GEOID add twice is a no-op (Set deduplication).
+sel = helpers.updateSelection(['47057'], '47057', true);
+assert.deepStrictEqual(sel, ['47057'], 'adding existing GEOID is idempotent');
+
+// updateSelection preserves sort order across state changes.
+sel = helpers.updateSelection(['21057'], '47057', true);
+assert.deepStrictEqual(sel, ['21057', '47057'], 'GEOID sort across states');
+
+sel = helpers.updateSelection(['21057', '47057'], '21057', false);
+assert.deepStrictEqual(sel, ['47057'], 'removal keeps remaining sorted');
+
+// countiesToMultiPolygon handles null/empty input gracefully.
+assert.deepStrictEqual(helpers.countiesToMultiPolygon(null), { type: 'MultiPolygon', coordinates: [] }, 'null input returns empty MultiPolygon');
+assert.deepStrictEqual(helpers.countiesToMultiPolygon([]), { type: 'MultiPolygon', coordinates: [] }, 'empty input returns empty MultiPolygon');
+
+// countiesToMultiPolygon handles mixed geometry types (Polygon + MultiPolygon features).
+var mixedCounties = [
+  { geometry: { type: 'Polygon', coordinates: [[[0, 0], [1, 0], [1, 1], [0, 1], [0, 0]]] } },
+  { geometry: { type: 'MultiPolygon', coordinates: [[[2, 0], [3, 0], [3, 1], [2, 1], [2, 0]], [[4, 0], [5, 0], [5, 1], [4, 1], [4, 0]]] } },
+];
+var mixedResult = helpers.countiesToMultiPolygon(mixedCounties);
+assert.strictEqual(mixedResult.type, 'MultiPolygon', 'mixed geometry types produce MultiPolygon');
+assert.strictEqual(mixedResult.coordinates.length, 3, 'Polygon + MultiPolygon feature yields 3 coordinate arrays');
+
+// countiesToMultiPolygon skips features with no geometry.
+var sparseCounties = [
+  { geometry: { type: 'Polygon', coordinates: [[[0, 0], [1, 0], [1, 1], [0, 1], [0, 0]]] } },
+  {},
+  { geometry: null },
+];
+var sparseResult = helpers.countiesToMultiPolygon(sparseCounties);
+assert.strictEqual(sparseResult.coordinates.length, 1, 'null/missing geometry features are skipped');
+
 console.log('tests/unit/test-region-scope-helper.js: all tests passed');

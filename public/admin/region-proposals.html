@@ -1,0 +1,112 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+  <meta charset="UTF-8">
+  <link rel="icon" href="../favicon.ico" type="image/x-icon">
+  <link rel="icon" href="../favicon.svg" type="image/svg+xml">
+  <meta name="viewport" content="width=device-width, initial-scale=1.0">
+  <meta name="robots" content="noindex, nofollow">
+  <title>Region Proposals — CoreScope Admin</title>
+  <script>
+    (function () {
+      try {
+        var saved = localStorage.getItem('meshcore-theme');
+        var t = saved === 'dark' || saved === 'light' ? saved :
+          (window.matchMedia && window.matchMedia('(prefers-color-scheme: dark)').matches ? 'dark' : 'light');
+        document.documentElement.setAttribute('data-theme', t);
+      } catch (_) {}
+    })();
+  </script>
+  <link rel="stylesheet" href="../style.css">
+  <link rel="stylesheet" href="admin.css">
+  <link rel="stylesheet" href="https://unpkg.com/leaflet@1.9.4/dist/leaflet.css" integrity="sha256-p4NxAoJBhIIN+hmNHrzRCf9tD/miZyoHS5obTRR9BMY=" crossorigin="anonymous">
+  <script src="https://unpkg.com/leaflet@1.9.4/dist/leaflet.js" integrity="sha256-20nQCchB9co0qIjJZRGuk2/Z9VM+kNiyxNV1lvTlZBo=" crossorigin="anonymous"></script>
+</head>
+<body class="auth-gated">
+  <nav class="top-nav" role="navigation" aria-label="Admin navigation">
+    <div class="nav-left"><a href="/admin/" class="nav-brand" aria-label="CoreScope Admin"><span class="admin-brand">Admin Management</span></a>
+      <div class="nav-links">
+        <a href="/admin/" class="nav-link">Admins</a><a href="/admin/infrastructure" class="nav-link">Infrastructure Nodes</a>
+        <a href="/admin/regions" class="nav-link">IATA Regions</a><a href="/admin/hash-regions" class="nav-link">Regions</a>
+        <a href="/admin/region-proposals" class="nav-link active" aria-current="page">Region Proposals</a>
+      </div>
+    </div><div class="nav-right">
+      <label class="theme-toggle" title="Toggle dark mode"><input type="checkbox" id="darkModeCheckbox" role="switch" aria-label="Toggle dark mode"><span class="theme-toggle-track" aria-hidden="true"><span class="theme-toggle-thumb"></span><span class="theme-toggle-icon theme-toggle-sun"><svg class="ph-icon" aria-hidden="true"><use href="/icons/phosphor-sprite.svg#ph-sun"></use></svg></span><span class="theme-toggle-icon theme-toggle-moon"><svg class="ph-icon" aria-hidden="true"><use href="/icons/phosphor-sprite.svg#ph-moon"></use></svg></span></span></label>
+      <div class="who" id="who"></div><button class="nav-btn hamburger" id="hamburger" title="Menu" aria-label="Toggle navigation menu"><svg class="ph-icon" aria-hidden="true"><use href="/icons/phosphor-sprite.svg#ph-list"></use></svg></button>
+    </div>
+  </nav>
+  <main class="admin-page hash-region-admin">
+    <header class="admin-header"><h1>Region Proposals</h1><p>Review public region submissions, compare candidate and approved boundaries, and record decisions.</p></header>
+    <div id="geometry-map" role="application" aria-label="Candidate and approved region comparison map"></div>
+    <section class="admin-section proposal-review" id="proposal-review-section" aria-labelledby="proposal-review-heading">
+      <h2 id="proposal-review-heading">Public region proposals</h2>
+      <p id="proposal-queue-status" class="admin-note" role="status" aria-live="polite">Loading proposal queue…</p>
+      <label for="proposal-queue-filter">Show threads</label>
+      <select id="proposal-queue-filter">
+        <option value="pending" selected>Pending</option>
+        <option value="approved">Approved</option>
+        <option value="rejected">Rejected</option>
+        <option value="all">All threads</option>
+      </select>
+      <button type="button" class="btn-secondary" id="proposal-queue-more-btn" hidden>Load more threads</button>
+      <div id="proposal-queue-list" class="proposal-queue-list" aria-live="polite"></div>
+
+      <div class="proposal-moderation-grid">
+        <div class="proposal-moderation-col">
+          <h3>Decision</h3>
+          <p id="proposal-selected-status" class="admin-note" role="status" aria-live="polite">Select a proposal thread to review it.</p>
+          <div class="proposal-action-row">
+            <button type="button" class="btn-primary" id="proposal-approve-btn" disabled>Approve</button>
+            <button type="button" class="btn-secondary" id="proposal-reopen-btn" disabled>Reopen</button>
+          </div>
+          <label for="proposal-reject-reason">Rejection reason (required, admin-only history)</label>
+          <textarea id="proposal-reject-reason" rows="3" maxlength="2000" placeholder="Explain why this proposal is rejected."></textarea>
+          <button type="button" class="btn-secondary" id="proposal-reject-btn" disabled>Reject with reason</button>
+
+          <h3>Correction (new version)</h3>
+          <label for="proposal-revise-name">Proposal name</label>
+          <input type="text" id="proposal-revise-name" maxlength="64" placeholder="#region-name" disabled>
+          <label for="proposal-revise-parent">Parent region (optional)</label>
+          <select id="proposal-revise-parent" disabled><option value="">No parent</option></select>
+          <label for="proposal-revise-note">Proposal note</label>
+          <textarea id="proposal-revise-note" rows="3" maxlength="2000" disabled></textarea>
+          <label for="proposal-revise-geometry">Candidate geometry (GeoJSON Polygon or MultiPolygon)</label>
+          <textarea id="proposal-revise-geometry" rows="6" spellcheck="false" disabled></textarea>
+          <p id="proposal-geometry-status" class="admin-note" role="status" aria-live="polite"></p>
+          <button type="button" class="btn-secondary" id="proposal-revise-btn" disabled>Save correction as new version</button>
+
+          <h3>Redaction</h3>
+          <p class="admin-note">Redaction masks free text permanently and keeps a redaction event. Reasons on redaction events stay visible.</p>
+          <label for="proposal-redact-reason">Redaction reason (required, admin-only history)</label>
+          <input type="text" id="proposal-redact-reason" maxlength="2000" placeholder="Say what was masked and why." disabled>
+          <div class="proposal-action-row">
+            <button type="button" class="btn-secondary" id="proposal-redact-note-btn" disabled>Redact head note</button>
+            <button type="button" class="btn-secondary" id="proposal-event-redact-btn" disabled>Redact selected event</button>
+          </div>
+          <p id="proposal-decision-status" class="admin-note" role="status" aria-live="polite"></p>
+        </div>
+        <div class="proposal-moderation-col">
+          <h3>Discussion (admin-only)</h3>
+          <form id="proposal-comment-form">
+            <label for="proposal-comment-input">Comment</label>
+            <textarea id="proposal-comment-input" rows="3" maxlength="2000" placeholder="Admin-only comment on this thread." disabled></textarea>
+            <button type="submit" class="btn-secondary" id="proposal-comment-btn" disabled>Add comment</button>
+          </form>
+          <h3>Thread history</h3>
+          <p id="proposal-history-status" class="admin-note" role="status" aria-live="polite">No thread selected.</p>
+          <div class="proposal-action-row" role="group" aria-label="History pages">
+            <button type="button" class="btn-secondary" id="proposal-history-back-btn" hidden>Earlier events</button>
+            <button type="button" class="btn-secondary" id="proposal-history-more-btn" hidden>Later events</button>
+            <button type="button" class="btn-secondary" id="proposal-history-retry-btn" hidden>Retry history</button>
+          </div>
+          <ul id="proposal-history-list" class="proposal-history-list"></ul>
+          <p id="proposal-history-geometry-status" class="admin-note" role="status">Select a history event to compare its boundary.</p>
+          <p class="admin-note"><a href="#geometry-map">View comparison map</a>: candidate (solid), published boundaries (thin), selected history (dashed).</p>
+        </div>
+      </div>
+    </section>
+
+  </main>
+  <script src="../map-tile-providers.js"></script><script src="theme-toggle.js"></script><script src="account-menu.js"></script><script src="hash-regions.js"></script>
+</body>
+</html>

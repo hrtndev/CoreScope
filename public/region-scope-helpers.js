@@ -328,6 +328,31 @@
     };
   }
 
+  // Present in the shipped county dataset as STUSPS codes, sorted. Counties that
+  // share a NAME across states keep their own GEOID/STUSPS, so state codes are
+  // the only filter axis the county picker exposes.
+  function statesFromCounties(features) {
+    var states = new Set();
+    (features || []).forEach(function (feature) {
+      var state = feature && feature.properties ? feature.properties.STUSPS : null;
+      if (state) states.add(String(state));
+    });
+    return Array.from(states).sort();
+  }
+
+  // Deterministic display order: state, then county name, then GEOID so same-named
+  // counties in different states keep a stable, distinguishable order.
+  function countyFeaturesForStates(features, states) {
+    var selected = new Set((states || []).map(function (state) { return String(state); }));
+    return (features || []).filter(function (feature) {
+      return feature && feature.properties && selected.has(String(feature.properties.STUSPS));
+    }).sort(function (a, b) {
+      return String(a.properties.STUSPS).localeCompare(String(b.properties.STUSPS)) ||
+        String(a.properties.NAME).localeCompare(String(b.properties.NAME)) ||
+        String(a.properties.GEOID).localeCompare(String(b.properties.GEOID));
+    });
+  }
+
   function countiesToMultiPolygon(features) {
     var coordinates = [];
     (features || []).forEach(function (feature) {
@@ -429,6 +454,8 @@
     reconcileRecommendationSelection: reconcileRecommendationSelection,
     escapeHTML: escapeHTML,
     buildCommands: buildCommands,
+    statesFromCounties: statesFromCounties,
+    countyFeaturesForStates: countyFeaturesForStates,
     countiesToMultiPolygon: countiesToMultiPolygon,
     parseGeoJSONGeometry: parseGeoJSONGeometry,
     regionColorToken: regionColorToken,

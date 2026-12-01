@@ -159,7 +159,7 @@ function drawingHarness() {
     { name: '#a', geometry: polygonWithHole },
     { name: '#b', geometry: { type: 'Polygon', coordinates: [[[20, 20], [24, 20], [24, 24], [20, 20]]] } },
   ];
-  const startup = '  loadCounties();\n  Promise.all([fetchJSON';
+  const startup = '  if (isEditorPage) loadCounties();\n  var startupLoads';
   assert.equal(adminJS.split(startup).length, 2, 'test seam uniquely replaces startup, not handlers');
   const source = adminJS.slice(0, adminJS.indexOf(startup)) + `
   definitions = JSON.parse(fixtureJSON);

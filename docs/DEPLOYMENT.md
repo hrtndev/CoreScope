@@ -341,19 +341,41 @@ Don't expose 1883 at all. Instead, have your observers publish to a shared publi
 
 ## Database Backups
 
-Packet data is stored in `meshcore.db` inside the data volume.
+The data volume holds packet data in `meshcore.db` and admin accounts,
+approved regions, and proposal history (including redactions) in `admin.db`.
 
 **Using manage.sh (easiest):**
 
 ```bash
-./manage.sh backup                          # Saves to ./backups/corescope-TIMESTAMP/
-./manage.sh backup ~/my-backup.db           # Custom path
-./manage.sh restore ./backups/some-file.db  # Restore (backs up current DB first)
+./manage.sh backup                                  # ./backups/corescope-TIMESTAMP/
+./manage.sh backup ~/my-backup                      # New backup directory
+./manage.sh restore ./backups/corescope-TIMESTAMP    # Packet data/config; keeps current admin state
+./manage.sh restore ./backups/some-file.db          # Packet database only
 ```
 
-**Local directory mount (recommended):**
+The admin backup uses SQLite inside Docker, including for an offline bind
+mount. It saves a verified, standalone `admin.db` and its `admin.db.sha256`,
+not the live files or their WAL/SHM sidecars. Keep the two files together and
+protect the archive: it contains sensitive admin and historical proposal data.
+If admin state is absent, backup warns; if present but unverifiable, backup
+fails. Do not copy live admin files or open the live database with host SQLite.
 
-If you used `-v ./analyzer-data:/app/data` instead of a Docker volume, the database is just `./analyzer-data/meshcore.db` — back it up however you like.
+**Admin disaster recovery only:**
+
+```bash
+./manage.sh restore ./backups/corescope-TIMESTAMP --recover-admin
+```
+
+This requires a verified snapshot from a trusted archive, the locally built
+production image (`corescope:latest`), and a destination without `admin.db`
+or any admin sidecars. There is no overwrite option. Before confirming,
+verify that the snapshot includes all required redactions; an older snapshot
+can expose text redacted after it was made. A checksum detects damaged bytes;
+it cannot establish that an archive is trustworthy or current. If you cannot
+verify redaction history, do not use that snapshot for recovery. Older archives
+without admin state still work for packet restores; old raw admin copies are
+not accepted for admin recovery. Do not run other management commands while
+restoring.
 
 **Automated daily backup (cron):**
 

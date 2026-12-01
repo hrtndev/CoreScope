@@ -2501,6 +2501,47 @@
       ]
     },
     {
+      "path": "tests/e2e/test-hash-region-moderation-e2e.js",
+      "suite": "e2e",
+      "command": [
+        "node",
+        "tests/e2e/test-hash-region-moderation-e2e.js"
+      ],
+      "requirements": {
+        "environment": [
+          {
+            "name": "LEAFLET_FIXTURE_DIR",
+            "required": true,
+            "description": "directory containing the pinned Leaflet 1.9.4 dist assets; workflow uses node_modules/leaflet/dist"
+          },
+          {
+            "name": "CHROMIUM_PATH",
+            "required": false,
+            "description": "system Chromium executable override; bundled Playwright Chromium is used when unset"
+          },
+          {
+            "name": "MODERATION_MAP_SCREENSHOT",
+            "required": false,
+            "description": "optional output path for the moderation map browser screenshot"
+          }
+        ],
+        "flags": []
+      },
+      "status": "active",
+      "statusEvidence": [
+        {
+          "source": ".github/workflows/deploy.yml",
+          "detail": "explicit browser contract step after Playwright Chromium installation, using the local npm Leaflet fixture"
+        }
+      ],
+      "classificationEvidence": [
+        {
+          "source": "tests/e2e/test-hash-region-moderation-e2e.js",
+          "detail": "imports Playwright, loads pinned local Leaflet assets, and exercises hash-region moderation in a browser"
+        }
+      ]
+    },
+    {
       "path": "tests/e2e/test-home-coverage-e2e.js",
       "suite": "e2e",
       "command": [
@@ -7043,6 +7084,42 @@
       ]
     },
     {
+      "path": "tests/e2e/test-propose-hash-region-e2e.js",
+      "suite": "e2e",
+      "command": [
+        "node",
+        "tests/e2e/test-propose-hash-region-e2e.js"
+      ],
+      "requirements": {
+        "environment": [
+          {
+            "name": "BASE_URL",
+            "required": false,
+            "description": "CoreScope server URL; the test provides a localhost default when unset"
+          },
+          {
+            "name": "CHROMIUM_PATH",
+            "required": false,
+            "description": "system Chromium executable override; bundled Playwright Chromium is used when unset"
+          }
+        ],
+        "flags": []
+      },
+      "status": "active",
+      "statusEvidence": [
+        {
+          "source": ".github/workflows/deploy.yml",
+          "detail": "explicit public hash-region proposal browser step"
+        }
+      ],
+      "classificationEvidence": [
+        {
+          "source": "tests/e2e/test-propose-hash-region-e2e.js",
+          "detail": "imports Playwright browser automation and exercises Propose a Hash Region page including county picker, state filter, same-named county disambiguation, selection lifecycle, and preview invalidation"
+        }
+      ]
+    },
+    {
       "path": "tests/unit/test-region-scope-helper.js",
       "suite": "unit",
       "command": [
@@ -7097,6 +7174,93 @@
         {
           "source": "tests/unit/test-region-scope-ui.js",
           "detail": "runs isolated Node/source assertions for Region Scope UI wiring and lifecycle behavior"
+        }
+      ]
+    },
+    {
+      "path": "tests/unit/test-region-proposal-submit.js",
+      "suite": "unit",
+      "command": [
+        "node",
+        "tests/unit/test-region-proposal-submit.js"
+      ],
+      "requirements": {
+        "environment": [],
+        "flags": []
+      },
+      "status": "active",
+      "statusEvidence": [
+        {
+          "source": "package.json",
+          "detail": "explicitly listed in the public region proposal test command"
+        },
+        {
+          "source": ".github/workflows/deploy.yml",
+          "detail": "explicit canonical unit step for the public region proposal submission surface"
+        }
+      ],
+      "classificationEvidence": [
+        {
+          "source": "tests/unit/test-region-proposal-submit.js",
+          "detail": "isolated Node/source assertions for the public proposal form wiring and shared parser"
+        }
+      ]
+    },
+    {
+      "path": "tests/unit/test-region-proposal-lifecycle.js",
+      "suite": "unit",
+      "command": [
+        "node",
+        "tests/unit/test-region-proposal-lifecycle.js"
+      ],
+      "requirements": {
+        "environment": [],
+        "flags": []
+      },
+      "status": "active",
+      "statusEvidence": [
+        {
+          "source": "package.json",
+          "detail": "explicitly listed in the public region proposal test command"
+        },
+        {
+          "source": ".github/workflows/deploy.yml",
+          "detail": "explicit canonical unit step for the public proposal preview/confirmation lifecycle"
+        }
+      ],
+      "classificationEvidence": [
+        {
+          "source": "tests/unit/test-region-proposal-lifecycle.js",
+          "detail": "vm-sandbox behavioral assertions driving the registered region-scope page: reviewed-candidate invalidation, upload/paste ownership and stale-response suppression"
+        }
+      ]
+    },
+    {
+      "path": "tests/unit/test-hash-region-admin-proposals.js",
+      "suite": "unit",
+      "command": [
+        "node",
+        "tests/unit/test-hash-region-admin-proposals.js"
+      ],
+      "requirements": {
+        "environment": [],
+        "flags": []
+      },
+      "status": "active",
+      "statusEvidence": [
+        {
+          "source": "package.json",
+          "detail": "explicitly listed in the admin hash-region proposal UI test command"
+        },
+        {
+          "source": ".github/workflows/deploy.yml",
+          "detail": "explicit canonical unit step for the admin proposal queue and history UI"
+        }
+      ],
+      "classificationEvidence": [
+        {
+          "source": "tests/unit/test-hash-region-admin-proposals.js",
+          "detail": "isolated Node/source assertions for the private admin proposal queue, discussion, and permanent history UI"
         }
       ]
     },
@@ -8761,6 +8925,31 @@
         {
           "source": "tests/unit/test-xss-escape-sinks.js",
           "detail": "runs isolated Node/shell assertions without importing a browser runner or requiring a live server"
+        }
+      ]
+    },
+    {
+      "path": "tests/integration/test-manage-backup-admin-db.sh",
+      "suite": "integration",
+      "command": [
+        "bash",
+        "tests/integration/test-manage-backup-admin-db.sh"
+      ],
+      "requirements": {
+        "environment": [],
+        "flags": []
+      },
+      "status": "active",
+      "statusEvidence": [
+        {
+          "source": ".github/workflows/deploy.yml",
+          "detail": "explicit admin-state backup and restore integration step"
+        }
+      ],
+      "classificationEvidence": [
+        {
+          "source": "tests/integration/test-manage-backup-admin-db.sh",
+          "detail": "sources manage.sh and drives cmd_backup/cmd_restore against disposable data dirs with docker stubbed out"
         }
       ]
     }

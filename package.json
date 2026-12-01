@@ -8,6 +8,8 @@
     "test:manifest": "node scripts/tests/validate-manifest.test.js && node scripts/tests/run-manifest.test.js && node scripts/tests/combined-coverage.test.js && node scripts/tests/e2e-failure-diagnostics.test.js && node scripts/tests/validate-manifest.js",
     "test:region-scope": "node tests/unit/test-region-scope-helper.js && node tests/unit/test-region-scope-ui.js && node tests/unit/test-region-visibility.js && node tests/unit/test-region-visibility-overlay.js && node tests/unit/test-hash-region-admin.js",
     "test:region-scope:e2e": "node tests/e2e/test-region-scope-e2e.js",
+    "test:public-region-proposals": "node tests/unit/test-region-proposal-submit.js && node tests/unit/test-region-proposal-lifecycle.js",
+    "test:hash-region-admin-proposals": "node tests/unit/test-hash-region-admin-proposals.js",
     "test:security:markdown": "node tests/unit/test-mini-markdown-security.js",
     "test:mini-markdown-security": "node tests/unit/test-mini-markdown-security.js",
     "test:unit": "node scripts/tests/run-manifest.js --profile legacy-test-unit && npm run test:mini-markdown-security",
@@ -34,6 +36,7 @@
     "@axe-core/playwright": "^4.11.3",
     "axe-core": "^4.12.1",
     "istanbul-lib-instrument": "^6.0.3",
+    "leaflet": "1.9.4",
     "nyc": "^18.0.0",
     "playwright": "^1.58.2",
     "supertest": "^7.2.2"

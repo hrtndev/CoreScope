@@ -52,6 +52,7 @@
     "ROLE_STYLE": "readonly",
     "ROUTE_TYPES": "readonly",
     "RegionFilter": "readonly",
+    "RegionProposalHelpers": "readonly",
     "RegionScopeHelpers": "readonly",
     "RegionShowAll": "readonly",
     "SITE_CONFIG": "readonly",

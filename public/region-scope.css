@@ -2,10 +2,12 @@
 :root {
   --region-scope-auto-lightness: 58%;
   --region-scope-auto-chroma: .17;
+  --region-scope-proposal-color: oklch(62% .16 25);
 }
 html[data-theme="dark"] {
   --region-scope-auto-lightness: 72%;
   --region-scope-auto-chroma: .15;
+  --region-scope-proposal-color: oklch(74% .15 25);
 }
 .region-scope-page { padding: 20px; height: 100%; overflow: auto; }
 .region-scope-header { max-width: 1100px; margin: 0 auto 16px; }
@@ -43,10 +45,74 @@ html[data-theme="dark"] {
 .region-scope-commands { min-height: 48px; margin: 8px 0; padding: 12px; overflow: auto; white-space: pre; background: var(--surface-2); color: var(--text); border: 1px solid var(--border); border-radius: 6px; }
 .region-scope-warning { color: var(--warning); font-size: 12px; }
 .region-scope-empty { color: var(--text-muted); font-style: italic; }
+.regions-map-page { position: relative; display: flex; flex-direction: column; width: 100%; height: 100%; min-height: 0; }
+#regionsMap { flex: 1 1 auto; min-height: 0; width: 100%; }
+.regions-proposal-link { position: relative; z-index: 1; flex: 0 0 auto; margin: 0; padding: 8px 12px; background: var(--surface-1); border-bottom: 1px solid var(--border); color: var(--text-muted); font-size: 13px; line-height: 1.4; }
+.regions-proposal-link a { font-weight: var(--fw-semibold, 600); }
 @media (max-width: 800px) {
   .region-scope-layout { grid-template-columns: 1fr; }
   #region-scope-map { height: 320px; }
   .region-scope-page { padding: 12px; }
   .region-scope-card { padding: 12px; }
   .region-scope-command-head { align-items: flex-start; }
+}
+
+.region-proposal-card { border-left: 5px solid var(--region-scope-proposal-color, var(--accent)); }
+.region-proposal-form { display: grid; grid-template-columns: auto minmax(0, 1fr); gap: 8px 10px; align-items: center; margin-top: 10px; }
+.region-proposal-form input, .region-proposal-form select, .region-proposal-form textarea { width: 100%; min-width: 0; padding: 7px 8px; color: var(--text); background: var(--surface-1); border: 1px solid var(--border); border-radius: 5px; font-family: inherit; }
+.region-proposal-form textarea { min-height: 3.2em; }
+.region-proposal-form button { grid-column: 1 / -1; justify-self: start; }
+#region-proposal-preview-status, #region-proposal-confirmation { min-height: 1.5em; margin: 8px 0 0; }
+.region-proposal-confirmation { color: var(--success); }
+
+/* Dedicated propose-hash-region page */
+.propose-page { padding: 20px; height: 100%; overflow: auto; }
+.propose-header { max-width: 1100px; margin: 0 auto 16px; }
+.propose-header h2 { margin: 0 0 6px; }
+.propose-header p { color: var(--text-muted); margin: 0; }
+.propose-layout { display: grid; grid-template-columns: minmax(320px, 1fr) minmax(300px, 1.25fr); gap: 16px; max-width: 1100px; margin: 0 auto; }
+.propose-form-card, .propose-map-card { background: var(--card-bg); border: 1px solid var(--border); border-radius: 8px; padding: 16px; min-width: 0; }
+.propose-form-card h3, .propose-map-card h3 { margin: 0 0 8px; }
+.propose-help { margin: 6px 0 10px; color: var(--text-muted); font-size: 12px; line-height: 1.45; }
+#propose-form { display: grid; gap: 8px; }
+#propose-form label { font-size: 13px; font-weight: 600; color: var(--text); }
+#propose-form input, #propose-form select, #propose-form textarea { width: 100%; min-width: 0; padding: 7px 8px; color: var(--text); background: var(--surface-1); border: 1px solid var(--border); border-radius: 5px; font-family: inherit; }
+#propose-form textarea { min-height: 3.2em; }
+#propose-form button { justify-self: start; }
+.propose-status { min-height: 1.5em; margin: 8px 0 0; color: var(--text-muted); }
+.propose-confirmation { color: var(--success); }
+#propose-map { height: 430px; border: 1px solid var(--border); border-radius: 6px; }
+
+/* County picker (third boundary input on the dedicated page) */
+#propose-form #propose-county-mode { justify-self: start; min-height: 40px; }
+#propose-form .propose-county-picker { margin: 4px 0 0; grid-column: 1 / -1; }
+#propose-form .propose-county-help { grid-column: 1 / -1; }
+#propose-form .propose-county-states { grid-column: 1 / -1; }
+#propose-form .propose-county-list { grid-column: 1 / -1; }
+#propose-form #propose-county-clear { justify-self: start; min-height: 40px; }
+#propose-form #propose-county-selection { grid-column: 1 / -1; min-height: 1.5em; margin: 8px 0 0; color: var(--text-muted); }
+.propose-county-toggle { min-height: 40px; }
+.propose-county-toggle.is-active-input { border-color: var(--accent); box-shadow: 0 0 0 1px color-mix(in srgb, var(--accent) 30%, transparent); }
+.propose-county-states { display: flex; flex-wrap: wrap; gap: 6px; align-items: center; margin-top: 4px; }
+.propose-county-state { padding: 8px 12px; min-width: 44px; min-height: 40px; background: var(--surface-1); border: 1px solid var(--border); border-radius: 5px; color: var(--text); font-family: inherit; cursor: pointer; }
+.propose-county-state:hover { background: var(--surface-2); }
+.propose-county-state.is-active-state { border-color: var(--accent); box-shadow: inset 0 0 0 2px color-mix(in srgb, var(--accent) 45%, transparent); }
+.propose-county-list { display: grid; gap: 4px; max-height: 320px; overflow-y: scroll; scrollbar-gutter: stable; scrollbar-width: auto; scrollbar-color: var(--accent) var(--surface-1); border: 1px solid var(--border); border-radius: 6px; background: var(--surface-1); padding: 8px; }
+.propose-county-list::-webkit-scrollbar { width: 12px; }
+.propose-county-list::-webkit-scrollbar-track { background: var(--surface-1); }
+.propose-county-list::-webkit-scrollbar-thumb { background: var(--accent); border: 3px solid var(--surface-1); border-radius: 999px; }
+.propose-county-row { display: flex; align-items: center; gap: 10px; min-height: 40px; padding: 6px 10px; border: 1px solid transparent; border-radius: 6px; }
+.propose-county-row input { margin: 0; width: 22px; height: 22px; accent-color: var(--accent); }
+.propose-county-row span { color: var(--text); font-size: 13px; pointer-events: none; }
+.propose-county-row.is-selected { background: color-mix(in srgb, var(--success) 14%, transparent); border-color: var(--success); }
+@media (max-width: 800px) {
+  .propose-county-states { gap: 4px; }
+  .propose-county-state { padding: 8px 10px; min-width: 40px; }
+  .propose-county-list { max-height: 260px; }
+}
+@media (max-width: 800px) {
+  .propose-layout { grid-template-columns: 1fr; }
+  #propose-map { height: 320px; }
+  .propose-page { padding: 12px; }
+  .propose-form-card, .propose-map-card { padding: 12px; }
 }

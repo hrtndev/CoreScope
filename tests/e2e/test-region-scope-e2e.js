@@ -80,7 +80,7 @@ const server = http.createServer((request, response) => {
   if (url.pathname === '/geo/us-counties.geojson' && failCounties) {
     return send(response, 503, 'application/json', JSON.stringify({ error: 'county fixture unavailable' }));
   }
-  if (url.pathname === '/api/admin/me') return send(response, 200, 'application/json', JSON.stringify({ username: 'test', role: 'super_admin' }));
+  if (url.pathname === '/api/admin/me') return send(response, 200, 'application/json', JSON.stringify({ username: 'Morgan Moderator', role: 'super_admin' }));
   if (url.pathname === '/api/admin/hash-regions') {
     if (request.method === 'PUT') {
       let body = '';
@@ -95,11 +95,15 @@ const server = http.createServer((request, response) => {
     const persisted = savedPayload || { hashRegions: definitions.map(d => d.name), hashRegionDefinitions: definitions };
     return send(response, 200, 'application/json', JSON.stringify(persisted));
   }
+  if (url.pathname === '/api/admin/proposals/hash-regions') {
+    return send(response, 200, 'application/json', JSON.stringify({ proposals: [], total: 0, pendingCount: 0 }));
+  }
   if (url.pathname.startsWith('/api/')) return send(response, 200, 'application/json', '{}');
 
   let pathname = decodeURIComponent(url.pathname);
   if (pathname === '/') pathname = '/index.html';
   if (pathname === '/admin/hash-regions') pathname = '/admin/hash-regions.html';
+  if (pathname === '/admin/region-proposals') pathname = '/admin/region-proposals.html';
   const file = path.normalize(path.join(root, pathname));
   if (!file.startsWith(root) || !fs.existsSync(file) || fs.statSync(file).isDirectory()) return send(response, 404, 'text/plain', 'not found');
   const ext = path.extname(file);
@@ -653,6 +657,51 @@ async function clipboardText(page) {
       'stale Regions overlay load cannot bind to remounted controls');
     assert.deepStrictEqual(lifecycleErrors, [], 'delayed Regions teardown/remount has no page errors');
     await lifecycleContext.close();
+
+    const navigationContext = await browser.newContext({ viewport: { width: 390, height: 844 } });
+    const navigationPage = await navigationContext.newPage();
+    const navigationErrors = [];
+    navigationPage.on('pageerror', error => navigationErrors.push(error.message));
+    for (const width of [390, 768, 800, 1280]) {
+      await navigationPage.setViewportSize({ width, height: 844 });
+      await navigationPage.goto(base + '/#/regions', { waitUntil: 'domcontentloaded' });
+      await navigationPage.locator('#regionsLegendList .regions-legend-row').first().waitFor();
+      const publicLink = navigationPage.getByRole('link', { name: 'Propose a hash region' });
+      const publicBox = await publicLink.boundingBox();
+      const mapBox = await navigationPage.locator('#regionsMap').boundingBox();
+      const legendBox = await navigationPage.locator('#regionsLegend').boundingBox();
+      const stripBox = await navigationPage.locator('.regions-proposal-link').boundingBox();
+      assert(publicBox && publicBox.y >= 52 && publicBox.y + publicBox.height <= 844,
+        `Regions proposal link is in-flow and visible without scrolling at ${width}px`);
+      assert(stripBox && mapBox && legendBox &&
+        (stripBox.y + stripBox.height <= mapBox.y || stripBox.y >= mapBox.y + mapBox.height) &&
+        (stripBox.y + stripBox.height <= legendBox.y || stripBox.y >= legendBox.y + legendBox.height),
+      `proposal strip does not overlap map or legend at ${width}px`);
+      await publicLink.click();
+      assert.match(navigationPage.url(), /#\/tools\/propose-hash-region$/,
+        `Regions proposal link is actionable at ${width}px`);
+
+      await navigationPage.goto(base + '/admin/hash-regions', { waitUntil: 'domcontentloaded' });
+      await navigationPage.getByText('Morgan Moderator', { exact: true }).first().waitFor();
+      assert(await navigationPage.evaluate(() => document.documentElement.scrollWidth <= window.innerWidth),
+        `admin navigation has no horizontal overflow at ${width}px`);
+      const hamburger = navigationPage.locator('#hamburger');
+      if (width <= 1100) {
+        await hamburger.click();
+        await navigationPage.locator('.nav-links.open').waitFor();
+      }
+      const proposalResponsePromise = navigationPage.waitForResponse(response =>
+        response.url().includes('/admin/region-proposals') && response.request().resourceType() === 'document');
+      await navigationPage.getByRole('link', { name: 'Region Proposals' }).click();
+      assert.match(new URL(navigationPage.url()).pathname, /\/admin\/region-proposals$/,
+        `Region Proposals top-level navigation works at ${width}px`);
+      const proposalResponse = await proposalResponsePromise;
+      assert.strictEqual(proposalResponse.status(), 200, `Region Proposals responds successfully at ${width}px`);
+      await navigationPage.getByRole('heading', { name: 'Region Proposals', exact: true }).waitFor();
+      await navigationPage.locator('#proposal-review-section').waitFor();
+    }
+    assert.deepStrictEqual(navigationErrors, [], 'navigation regression fixture has no browser errors');
+    await navigationContext.close();
 
     const mobileContext = await browser.newContext({ viewport: { width: 390, height: 844 } });
     const mobile = await mobileContext.newPage();

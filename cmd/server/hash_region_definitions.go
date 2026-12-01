@@ -33,6 +33,12 @@ type hashRegionDefinitionPayload struct {
 type hashRegionDefinitionsResponse struct {
 	HashRegions           []string                      `json:"hashRegions"`
 	HashRegionDefinitions []hashRegionDefinitionPayload `json:"hashRegionDefinitions"`
+	// SaveRevision is the optimistic-concurrency token for PUT saves
+	// (finding 9). The editor echoes it back on save; a token that no longer
+	// matches the live revision means something published — typically a
+	// proposal approval — after the list was loaded, and the save conflicts
+	// instead of erasing it. Omitted from legacy name-only responses.
+	SaveRevision int64 `json:"saveRevision,omitempty"`
 }
 
 type hashRegionGeometryPayload struct {
@@ -40,7 +46,7 @@ type hashRegionGeometryPayload struct {
 	Coordinates json.RawMessage `json:"coordinates"`
 }
 
-func newHashRegionDefinitionsResponse(definitions []admindb.HashRegionDefinition) (hashRegionDefinitionsResponse, error) {
+func newHashRegionDefinitionsResponse(definitions []admindb.HashRegionDefinition, saveRevision int64) (hashRegionDefinitionsResponse, error) {
 	names := make([]string, 0, len(definitions))
 	for _, definition := range definitions {
 		names = append(names, definition.Name)
@@ -52,6 +58,7 @@ func newHashRegionDefinitionsResponse(definitions []admindb.HashRegionDefinition
 	return hashRegionDefinitionsResponse{
 		HashRegions:           names,
 		HashRegionDefinitions: payloads,
+		SaveRevision:          saveRevision,
 	}, nil
 }
 

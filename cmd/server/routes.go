@@ -70,11 +70,19 @@ type Server struct {
 	commit    string
 	buildTime string
 
+	// publicProposalAdmission is the short-lived anonymous submission limiter
+	// (PRO-1427 finding 10): coarse-class keys, counts and timestamps only,
+	// never persisted. Zero-value ready for tests that build Server directly.
+	publicProposalAdmission publicProposalAdmissionTable
+
 	// admin is the read-write store for admin accounts/sessions (admin.db).
 	// This is the server's own database — separate from the read-only
 	// meshcore.db — so it does not affect the read-only invariant enforced
 	// by readonly_invariant_test.go.
 	admin *admindb.Store
+	// Tests may schedule a publish after the editor reads or commits its list,
+	// before the HTTP response. Set before serving; nil in production.
+	afterHashRegionEditorDefinitions func()
 
 	// In-memory per-username login failure tracking for the admin login
 	// endpoint (see admin_auth.go). Not persisted, not shared across
@@ -390,6 +398,32 @@ func (s *Server) RegisterRoutes(r *mux.Router) {
 	r.Handle("/api/admin/hash-regions", s.requireAdmin(s.requireCSRF(http.HandlerFunc(s.handleAdminPutHashRegions)))).Methods("PUT")
 	r.Handle("/api/admin/hash-regions/export", s.requireAdmin(http.HandlerFunc(s.handleAdminExportHashRegions))).Methods("GET")
 	r.Handle("/api/admin/hash-regions/import", s.requireAdmin(s.requireCSRF(http.HandlerFunc(s.handleAdminImportHashRegions)))).Methods("POST")
+
+	// Public visitor proposal submission (PRO-1427 slice 2): uploaded files
+	// and pasted GeoJSON share this one endpoint/parser. Deliberately NOT
+	// wrapped in requireAdmin — public submissions never inherit admin
+	// privileges; recorded threads live in the pending proposal queue only.
+	r.HandleFunc("/api/proposals/hash-regions", s.handlePublicProposalSubmission).Methods("POST")
+
+	// Authenticated proposal moderation (PRO-1427 slice 3): the review queue,
+	// one thread's permanent history and every decision live behind requireAdmin,
+	// and every state-changing route behind requireCSRF too — a visitor holding
+	// a pending thread can neither read nor mutate this record, and a bare
+	// session cookie cannot write one. The Store primitives in admin.db are the
+	// whole decision (approve-once in ONE transaction, reject with the required
+	// administrator-written reason, reopen at the SAME revision, corrections as
+	// new versions, comments pinned to the candidate revision they discuss, and
+	// the two narrow redaction tombstones); this layer only maps those refusals
+	// onto HTTP. Nothing here touches the read-only packet DB.
+	r.Handle("/api/admin/proposals/hash-regions", s.requireAdmin(http.HandlerFunc(s.handleAdminProposalQueue))).Methods("GET")
+	r.Handle("/api/admin/proposals/hash-regions/{id}", s.requireAdmin(http.HandlerFunc(s.handleAdminProposalHistory))).Methods("GET")
+	r.Handle("/api/admin/proposals/hash-regions/approve", s.requireAdmin(s.requireCSRF(http.HandlerFunc(s.handleAdminProposalApprove)))).Methods("POST")
+	r.Handle("/api/admin/proposals/hash-regions/reject", s.requireAdmin(s.requireCSRF(http.HandlerFunc(s.handleAdminProposalReject)))).Methods("POST")
+	r.Handle("/api/admin/proposals/hash-regions/reopen", s.requireAdmin(s.requireCSRF(http.HandlerFunc(s.handleAdminProposalReopen)))).Methods("POST")
+	r.Handle("/api/admin/proposals/hash-regions/revise", s.requireAdmin(s.requireCSRF(http.HandlerFunc(s.handleAdminProposalRevise)))).Methods("POST")
+	r.Handle("/api/admin/proposals/hash-regions/comment", s.requireAdmin(s.requireCSRF(http.HandlerFunc(s.handleAdminProposalComment)))).Methods("POST")
+	r.Handle("/api/admin/proposals/hash-regions/redact", s.requireAdmin(s.requireCSRF(http.HandlerFunc(s.handleAdminProposalRedact)))).Methods("POST")
+	r.Handle("/api/admin/proposals/hash-regions/redact-event", s.requireAdmin(s.requireCSRF(http.HandlerFunc(s.handleAdminProposalEventRedact)))).Methods("POST")
 
 	// Packet endpoints
 	r.HandleFunc("/api/packets/observations", s.handleBatchObservations).Methods("POST")
@@ -4146,13 +4180,16 @@ const (
 // handleAdminGetHashRegions returns the current hashRegions list and its
 // operator-managed hierarchy/boundary metadata from admin.db.
 func (s *Server) handleAdminGetHashRegions(w http.ResponseWriter, r *http.Request) {
-	definitions, err := s.admin.ListHashRegionDefinitions()
+	definitions, saveRevision, err := s.admin.ListHashRegionDefinitionsWithRevision()
 	if err != nil {
 		log.Printf("[hash-regions] load failed: %v", err)
 		writeError(w, http.StatusInternalServerError, "failed to read hash regions")
 		return
 	}
-	response, err := newHashRegionDefinitionsResponse(definitions)
+	if s.afterHashRegionEditorDefinitions != nil {
+		s.afterHashRegionEditorDefinitions()
+	}
+	response, err := newHashRegionDefinitionsResponse(definitions, saveRevision)
 	if err != nil {
 		log.Printf("[hash-regions] invalid stored definitions: %v", err)
 		writeError(w, http.StatusInternalServerError, "failed to read hash regions")
@@ -4185,6 +4222,9 @@ func (s *Server) handleAdminPutHashRegions(w http.ResponseWriter, r *http.Reques
 	var body struct {
 		HashRegions           []string                       `json:"hashRegions"`
 		HashRegionDefinitions *[]hashRegionDefinitionPayload `json:"hashRegionDefinitions"`
+		// SaveRevision is the token from the matching GET; nil means a legacy
+		// caller that predates the compare-and-replace contract.
+		SaveRevision *int64 `json:"saveRevision,omitempty"`
 	}
 	decoder := json.NewDecoder(r.Body)
 	if err := decoder.Decode(&body); err != nil {
@@ -4216,12 +4256,29 @@ func (s *Server) handleAdminPutHashRegions(w http.ResponseWriter, r *http.Reques
 			writeError(w, http.StatusBadRequest, err.Error())
 			return
 		}
-		if err := s.admin.ReplaceHashRegionDefinitions(definitions); err != nil {
+		// Compare-and-replace at the full-replacement boundary (finding 9):
+		// a structured save carries the saveRevision its list was loaded with.
+		// If any other writer published into hash_regions since — typically a
+		// proposal approval while the editor page sat open — a blind replace
+		// would silently erase the just-approved region while permanent
+		// history still says approved. The store refuses that token mismatch
+		// with a conflict, writing nothing; the admin reloads and retries from
+		// fresh state. A save with no saveRevision at all keeps legacy
+		// blind-replace semantics for older callers.
+		saveRevision, err := s.admin.SaveHashRegionDefinitions(definitions, body.SaveRevision)
+		if err != nil {
+			if errors.Is(err, admindb.ErrHashRegionDefinitionConflict) {
+				writeError(w, http.StatusConflict, "hash regions changed since this list was loaded; reload before saving")
+				return
+			}
 			log.Printf("[hash-regions] save definitions failed: %v", err)
 			writeError(w, http.StatusInternalServerError, "failed to save hash regions")
 			return
 		}
-		response, err := newHashRegionDefinitionsResponse(definitions)
+		if s.afterHashRegionEditorDefinitions != nil {
+			s.afterHashRegionEditorDefinitions()
+		}
+		response, err := newHashRegionDefinitionsResponse(definitions, saveRevision)
 		if err != nil {
 			log.Printf("[hash-regions] encode saved definitions failed: %v", err)
 			writeError(w, http.StatusInternalServerError, "failed to save hash regions")

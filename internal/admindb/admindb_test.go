@@ -563,6 +563,202 @@ func TestReplaceHashRegionDefinitionsIfUnchangedRejectsStaleWrite(t *testing.T) 
 	}
 }
 
+// CommitHashRegionDefinitions is the revision-guarded publish path for
+// ordinary editor saves (finding 9). These tests pin the contract at the store
+// boundary: a token that predates any publish conflicts and changes nothing; a
+// fresh token commits and rotates the token; every publisher — replace, merge
+// import, approval — advances the token.
+
+func TestCommitHashRegionDefinitionsRejectsConcurrentPublish(t *testing.T) {
+	s := openTestStore(t)
+	initial := []HashRegionDefinition{{Name: "#coast", Description: "orientation"}}
+	if err := s.ReplaceHashRegionDefinitions(initial); err != nil {
+		t.Fatal(err)
+	}
+	token, err := s.GetHashRegionsSaveRevision()
+	if err != nil {
+		t.Fatal(err)
+	}
+
+	// A proposal approval (here via a publish path) lands after the editor
+	// read; every publisher bumps the save revision, so the stale token is
+	// what makes the old save conflict instead of erasing the new region.
+	approved := []HashRegionDefinition{
+		{Name: "#coast", Description: "orientation"},
+		{Name: "#new bay", ParentName: "#coast"},
+	}
+	if err := s.ReplaceHashRegionDefinitions(approved); err != nil {
+		t.Fatal(err)
+	}
+
+	stale := []HashRegionDefinition{{Name: "#coast", Description: "edited description"}}
+	if err := s.CommitHashRegionDefinitions(stale, token); !errors.Is(err, ErrHashRegionDefinitionConflict) {
+		t.Fatalf("stale commit error = %v, want ErrHashRegionDefinitionConflict", err)
+	}
+	got, err := s.ListHashRegionDefinitions()
+	if err != nil {
+		t.Fatal(err)
+	}
+	if !hashRegionDefinitionsEqual(got, approved) {
+		t.Fatalf("refused commit mutated published state: got %#v want %#v", got, approved)
+	}
+
+	// Recovery: reload the token and retry from fresh state.
+	freshToken, err := s.GetHashRegionsSaveRevision()
+	if err != nil {
+		t.Fatal(err)
+	}
+	corrected := []HashRegionDefinition{
+		{Name: "#coast", Description: "edited description"},
+		{Name: "#new bay", ParentName: "#coast"},
+	}
+	if err := s.CommitHashRegionDefinitions(corrected, freshToken); err != nil {
+		t.Fatalf("fresh commit failed: %v", err)
+	}
+	got, err = s.ListHashRegionDefinitions()
+	if err != nil {
+		t.Fatal(err)
+	}
+	if !hashRegionDefinitionsEqual(got, corrected) {
+		t.Fatalf("fresh commit = %#v, want %#v", got, corrected)
+	}
+	// A successful guarded save rotates the token: the old token can never
+	// authorize a second write.
+	if err := s.CommitHashRegionDefinitions(corrected, freshToken); !errors.Is(err, ErrHashRegionDefinitionConflict) {
+		t.Fatalf("reused token = %v, want ErrHashRegionDefinitionConflict", err)
+	}
+}
+
+func TestCommitHashRegionDefinitionsToleratesGeometryOnlyDrift(t *testing.T) {
+	s := openTestStore(t)
+	legacy := HashRegionDefinition{
+		Name:         "#legacy",
+		Description:  "old scope",
+		GeometryJSON: "{", // unnormalizable legacy text
+	}
+	if err := s.ReplaceHashRegionDefinitions([]HashRegionDefinition{legacy}); err != nil {
+		t.Fatal(err)
+	}
+	token, err := s.GetHashRegionsSaveRevision()
+	if err != nil {
+		t.Fatal(err)
+	}
+
+	// The editor round-trips the stored geometry verbatim and edits only the
+	// description. With a fresh token the save commits regardless of what the
+	// legacy geometry text looks like.
+	edited := []HashRegionDefinition{
+		{Name: "#legacy", Description: "old scope", GeometryJSON: `{"type":"Polygon","coordinates":[[[0,0],[1,0],[1,1],[0,0]]]}`},
+	}
+	if err := s.CommitHashRegionDefinitions(edited, token); err != nil {
+		t.Fatalf("geometry-only drift must not conflict: %v", err)
+	}
+	got, err := s.ListHashRegionDefinitions()
+	if err != nil {
+		t.Fatal(err)
+	}
+	if len(got) != 1 || got[0] != edited[0] {
+		t.Fatalf("definitions = %#v, want %#v", got, edited)
+	}
+}
+
+func TestHashRegionsSaveRevisionAdvancesOnEveryPublish(t *testing.T) {
+	s := openTestStore(t)
+	if err := s.ReplaceHashRegionDefinitions([]HashRegionDefinition{{Name: "#coast", Description: "orientation"}}); err != nil {
+		t.Fatal(err)
+	}
+	before, err := s.GetHashRegionsSaveRevision()
+	if err != nil {
+		t.Fatal(err)
+	}
+
+	// Merge imports publish through the unchanged-compare path.
+	updated := []HashRegionDefinition{{Name: "#coast", Description: "merge import"}}
+	current, err := s.ListHashRegionDefinitions()
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := s.ReplaceHashRegionDefinitionsIfUnchanged(updated, current); err != nil {
+		t.Fatalf("merge import failed: %v", err)
+	}
+	afterImport, err := s.GetHashRegionsSaveRevision()
+	if err != nil {
+		t.Fatal(err)
+	}
+	if afterImport <= before {
+		t.Fatalf("merge import did not advance save revision: %d -> %d", before, afterImport)
+	}
+
+	// Legacy name-only replaces publish presence changes too.
+	if err := s.ReplaceHashRegions([]string{"#coast"}); err != nil {
+		t.Fatalf("legacy replace failed: %v", err)
+	}
+	afterLegacy, err := s.GetHashRegionsSaveRevision()
+	if err != nil {
+		t.Fatal(err)
+	}
+	if afterLegacy <= afterImport {
+		t.Fatalf("legacy replace did not advance save revision: %d -> %d", afterImport, afterLegacy)
+	}
+
+	// A stale token from before all of it is refused.
+	if err := s.CommitHashRegionDefinitions(updated, before); !errors.Is(err, ErrHashRegionDefinitionConflict) {
+		t.Fatalf("pre-import token = %v, want ErrHashRegionDefinitionConflict", err)
+	}
+}
+
+// TestCommitHashRegionDefinitionsRejectsSaveStaleAgainstApproval pins the
+// finding-9 contract through the REAL approval path: approve publishes into
+// hash_regions and bumps the save revision atomically, so an editor save whose
+// token predates the approval conflicts at the store boundary instead of
+// erasing the just-approved region.
+func TestCommitHashRegionDefinitionsRejectsSaveStaleAgainstApproval(t *testing.T) {
+	s := openTestStore(t)
+	if err := s.ReplaceHashRegionDefinitions([]HashRegionDefinition{
+		{Name: "#coast", Description: "orientation"},
+	}); err != nil {
+		t.Fatal(err)
+	}
+	proposed, err := s.RecordHashRegionProposal("harbor point", "", "visitor note", `{"type":"Polygon","coordinates":[[[1.0,1.0],[2.0,1.0],[2.0,2.0],[1.0,1.0]]]}`, "visitor-one")
+	if err != nil {
+		t.Fatalf("record proposal: %v", err)
+	}
+
+	token, err := s.GetHashRegionsSaveRevision() // editor loads its list BEFORE approval
+	if err != nil {
+		t.Fatal(err)
+	}
+	if _, err := s.ApproveHashRegionProposal(proposed.ProposalID, proposed.Revision, 1, "mod"); err != nil {
+		t.Fatalf("approve: %v", err)
+	}
+
+	staleSave := []HashRegionDefinition{{Name: "#coast", Description: "orientation"}}
+	if err := s.CommitHashRegionDefinitions(staleSave, token); !errors.Is(err, ErrHashRegionDefinitionConflict) {
+		t.Fatalf("save stale against approval = %v, want ErrHashRegionDefinitionConflict", err)
+	}
+
+	// Recovery through the real path: reload (now carrying both regions and a
+	// fresh token from the approval) and save succeeds.
+	freshToken, err := s.GetHashRegionsSaveRevision()
+	if err != nil {
+		t.Fatal(err)
+	}
+	corrected := []HashRegionDefinition{
+		{Name: "#coast", Description: "orientation"},
+		{Name: "#harbor point"},
+	}
+	if err := s.CommitHashRegionDefinitions(corrected, freshToken); err != nil {
+		t.Fatalf("save from post-approval token failed: %v", err)
+	}
+	got, err := s.ListHashRegionDefinitions()
+	if err != nil {
+		t.Fatal(err)
+	}
+	if !hashRegionDefinitionsEqual(got, corrected) {
+		t.Fatalf("post-recovery definitions = %#v, want %#v", got, corrected)
+	}
+}
+
 func TestReplaceHashRegionsClearsRemovedParentReference(t *testing.T) {
 	s := openTestStore(t)
 	definitions := []HashRegionDefinition{

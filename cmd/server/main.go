@@ -500,6 +500,9 @@ func main() {
 	router.HandleFunc("/admin/hash-regions", func(w http.ResponseWriter, r *http.Request) {
 		http.ServeFile(w, r, filepath.Join(absPublic, "admin", "hash-regions.html"))
 	}).Methods("GET")
+	router.HandleFunc("/admin/region-proposals", func(w http.ResponseWriter, r *http.Request) {
+		http.ServeFile(w, r, filepath.Join(absPublic, "admin", "region-proposals.html"))
+	}).Methods("GET")
 	if _, err := os.Stat(absPublic); err == nil {
 		fs := http.FileServer(http.Dir(absPublic))
 		staticHandler := spaHandler(absPublic, fs)
