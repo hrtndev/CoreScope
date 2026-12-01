@@ -25,7 +25,7 @@
 #
 # Settings (environment):
 #   CORESCOPE_DB                DB file            (/app/data/meshcore.db)
-#   CORESCOPE_CONFIG            config.json        (/app/data/config.json)
+#   CORESCOPE_CONFIG            config.json        (first of /app/data/config.json, /app/config.json)
 #   CORESCOPE_BACKUP_DIR        backup directory   (/app/data/backups)
 #   CORESCOPE_BACKUP_KEEP       backups to keep    (5)
 #   CORESCOPE_BACKUP_MIN_FREE_MB  required free MB; default is 1.2 x DB size + 1 GiB
@@ -42,7 +42,15 @@ INGESTOR_PROGRAM="corescope-ingestor"
 EX_SKIP=75
 
 DB="${CORESCOPE_DB:-/app/data/meshcore.db}"
-CONFIG="${CORESCOPE_CONFIG:-/app/data/config.json}"
+# config.json lives in the data volume (/app/data/config.json, symlinked to
+# /app/config.json by the entrypoint) or is bind-mounted read-only straight
+# at /app/config.json. Back up whichever exists; cp follows the symlink.
+CONFIG="${CORESCOPE_CONFIG:-}"
+if [ -z "$CONFIG" ]; then
+    for candidate in ${CORESCOPE_CONFIG_CANDIDATES:-/app/data/config.json /app/config.json}; do
+        if [ -f "$candidate" ]; then CONFIG="$candidate"; break; fi
+    done
+fi
 BACKUP_DIR="${CORESCOPE_BACKUP_DIR:-/app/data/backups}"
 KEEP="${CORESCOPE_BACKUP_KEEP:-5}"
 MIN_FREE_MB="${CORESCOPE_BACKUP_MIN_FREE_MB:-}"
@@ -193,7 +201,7 @@ fi
 zstd -q -t "$WORK/meshcore.db.zst" || skip "compressed snapshot failed zstd -t"
 
 CONFIG_STATE="missing"
-if [ -f "$CONFIG" ]; then
+if [ -n "$CONFIG" ] && [ -f "$CONFIG" ]; then
     cp -p "$CONFIG" "$WORK/config.json" || skip "cannot copy $CONFIG"
     CONFIG_STATE="present"
 fi
@@ -202,6 +210,7 @@ cat > "$WORK/MANIFEST" <<EOF || skip "cannot write MANIFEST"
 created_at=$TS
 label=$LABEL
 source_db=$DB
+source_config=${CONFIG:-none}
 snapshot_bytes=$SNAP_BYTES
 compressed_bytes=$(file_bytes "$WORK/meshcore.db.zst")
 check=quick_check ok

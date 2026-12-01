@@ -9,7 +9,9 @@
 #   docker compose start corescope
 #
 # The current DB (and its -wal/-shm) and, with --with-config, config.json are
-# moved aside as *.pre-restore-<timestamp>, never deleted.
+# moved aside as *.pre-restore-<timestamp>, never deleted. --with-config only
+# restores into the data volume (CORESCOPE_CONFIG, /app/data/config.json); if
+# config.json is bind-mounted from the host instead, restore it on the host.
 #
 # Exit codes: 0 = done, 1 = restore failed (live files untouched),
 #             2 = usage error / refused.
@@ -77,6 +79,13 @@ fi
 for tool in sqlite3 zstd; do
     command -v "$tool" >/dev/null 2>&1 || die 1 "required tool missing: $tool"
 done
+
+# --with-config only writes inside the data volume. If config.json is not
+# there (e.g. bind-mounted read-only from the host), refuse before touching
+# anything: the operator restores it on the host instead.
+if [ "$WITH_CONFIG" -eq 1 ] && [ -f "$SRC/config.json" ] && [ ! -f "$CONFIG" ]; then
+    die 2 "$CONFIG does not exist here, so config.json is probably mounted from the host. Restore it on the host instead: copy <data volume>/backups/$NAME/config.json over your mounted config file, then rerun without --with-config"
+fi
 
 TS="$(date -u +%Y%m%dT%H%M%SZ)"
 TMP="$DB.restore-tmp-$TS"

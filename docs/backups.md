@@ -46,7 +46,7 @@ backups/20261201T034951Z_v4.6.0-abc1234/
 | `CORESCOPE_BACKUP_KEEP` | `5` | Number of backups kept after rotation. |
 | `CORESCOPE_BACKUP_MIN_FREE_MB` | 1.2 × DB size + 1 GiB | Required free space. Below it, the update is skipped. |
 | `CORESCOPE_DB` | `/app/data/meshcore.db` | |
-| `CORESCOPE_CONFIG` | `/app/data/config.json` | |
+| `CORESCOPE_CONFIG` | first of `/app/data/config.json`, `/app/config.json` | `cp` follows symlinks; a read-only mount is fine for backups. |
 
 ### Size and duration
 
@@ -98,6 +98,69 @@ the migrated DB. The backup's name shows which version it was taken from.
 
 ## Wiring it to Watchtower
 
-The hook only runs automatically if Watchtower is configured to call it. That
-needs lifecycle hooks enabled on Watchtower and labels on the CoreScope
-container. Compose examples are covered in the deployment docs (follow-up).
+Watchtower runs the hook through two settings on the Watchtower instance and
+two labels on the CoreScope container.
+
+### Watchtower instance
+
+```yaml
+services:
+  watchtower:
+    image: containrrr/watchtower:latest
+    command:
+      - "--interval"
+      - "300"
+      - "--enable-lifecycle-hooks"   # off by default; only containers with hook labels run hooks
+      - "--stop-timeout"
+      - "120s"                       # default 10s, then SIGKILL; CoreScope needs time to stop cleanly
+      - "corescope"                  # container name(s) to watch, alongside any others
+    volumes:
+      - /var/run/docker.sock:/var/run/docker.sock
+      - ${HOME}/.docker/config.json:/config.json   # GHCR credentials (private image)
+```
+
+- **Shared instance:** both flags are global, but they're safe alongside
+  other apps. Hooks only run on containers that carry hook labels, and the
+  stop timeout is only an upper bound.
+- **Private image:** run `docker login ghcr.io` once on the host, as the user
+  that starts Watchtower, with a token that has `read:packages`. If
+  `~/.docker/config.json` contains `"credsStore"`, the credentials sit in a
+  keyring that Watchtower cannot read. Mount a dedicated `config.json` with an
+  inline `auths` entry instead.
+
+### CoreScope container
+
+```yaml
+services:
+  corescope:
+    image: ghcr.io/nashmesh/corescope:latest   # moves only when a vX.Y.Z tag is released
+    container_name: corescope
+    labels:
+      - "com.centurylinklabs.watchtower.lifecycle.pre-update=[ -x /app/scripts/pre-update-backup.sh ] && /app/scripts/pre-update-backup.sh || exit 75"
+      - "com.centurylinklabs.watchtower.lifecycle.pre-update-timeout=0"
+```
+
+- **Why the hook command is wrapped.** Watchtower only skips an update when
+  the hook exits **75**. Any other failure, such as a missing script (exit
+  127) or a crash, lets the update proceed *without a backup*. The wrapper
+  turns every outcome except a successful backup into 75, so a backup failure
+  can never be followed by an update.
+- **`pre-update-timeout=0`** disables Watchtower's 60-second hook limit. A
+  backup of a large DB takes much longer than that.
+- **The first switch must be manual.** An image released before this hook
+  existed has no script, so the wrapper skips every update from it. To get
+  onto a release that has the hook, take a backup by hand with the container
+  stopped, then run `docker compose pull && docker compose up -d`. Every
+  release after that goes through the hook automatically.
+
+### Restoring with a host-mounted config.json
+
+If `config.json` is bind-mounted from the host (for example
+`./data/config.json:/app/config.json:ro`), the backup still includes it.
+`restore-backup.sh --with-config` refuses in that layout because it can only
+write inside the data volume. Restore the DB without `--with-config`, then
+copy the config on the host:
+
+```sh
+cp ./data/meshcore-data/backups/<backup>/config.json ./data/config.json
+```

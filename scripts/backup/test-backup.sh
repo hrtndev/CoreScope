@@ -190,6 +190,33 @@ assert_eq "no config.json: still succeeds" "0" "$RC"
 BD="$D/data/backups/$(backups_in "$D/data/backups")"
 assert_true "no config.json: MANIFEST records it" grep -q '^config=missing$' "$BD/MANIFEST"
 
+# Production mounts config.json read-only at /app/config.json, outside the
+# data volume. With CORESCOPE_CONFIG unset the hook must find it there.
+new_env mountedcfg
+mkdir -p "$D/mounted"
+mv "$D/data/config.json" "$D/mounted/config.json"
+OUT="$(env CORESCOPE_DB="$D/data/meshcore.db" CORESCOPE_BACKUP_DIR="$D/data/backups" \
+    CORESCOPE_SUPERVISORCTL="$STUB" CORESCOPE_HEALTH_URL="http://127.0.0.1:9/x" \
+    CORESCOPE_CONFIG_CANDIDATES="$D/data/config.json $D/mounted/config.json" \
+    sh "$BACKUP_SH" 2>&1)"; RC=$?
+assert_eq "mounted config: exit 0" "0" "$RC"
+BD="$D/data/backups/$(backups_in "$D/data/backups")"
+assert_true "mounted config: copied from fallback path" cmp -s "$D/mounted/config.json" "$BD/config.json"
+assert_true "mounted config: MANIFEST present" grep -q '^config=present$' "$BD/MANIFEST"
+
+# Symlinked config (entrypoint links /app/config.json -> /app/data/config.json):
+# the backup must hold the file contents, not a dangling link.
+new_env symlinkcfg
+mkdir -p "$D/app"
+ln -s "$D/data/config.json" "$D/app/config.json"
+OUT="$(env CORESCOPE_DB="$D/data/meshcore.db" CORESCOPE_BACKUP_DIR="$D/data/backups" \
+    CORESCOPE_SUPERVISORCTL="$STUB" CORESCOPE_HEALTH_URL="http://127.0.0.1:9/x" \
+    CORESCOPE_CONFIG_CANDIDATES="$D/nope/config.json $D/app/config.json" \
+    sh "$BACKUP_SH" 2>&1)"; RC=$?
+BD="$D/data/backups/$(backups_in "$D/data/backups")"
+assert_true "symlinked config: stored as a regular file" test -f "$BD/config.json" -a ! -L "$BD/config.json"
+assert_true "symlinked config: contents copied" cmp -s "$D/data/config.json" "$BD/config.json"
+
 new_env stale
 mkdir -p "$D/data/backups/.in-progress-20250101T000000Z"
 : > "$D/data/backups/.in-progress-20250101T000000Z/meshcore.db"
@@ -243,9 +270,42 @@ assert_eq "restore: aside copy has the newer row" "4" \
 assert_true "restore: no stray -wal next to restored DB" test ! -e "$D/data/meshcore.db-wal"
 assert_eq "restore: config untouched without --with-config" '{"port": 9999}' "$(cat "$D/data/config.json")"
 
+# Config not in the data volume (production mounts it read-only from the
+# host): refuse --with-config up front, before touching the DB.
+mv "$D/data/config.json" "$D/config.json.parked"
+sqlite3 "$D/data/meshcore.db" "INSERT INTO transmissions (hash) VALUES ('marker')"
+run_restore "$NAME" --with-config
+assert_eq "restore --with-config, no config in volume: refused" "2" "$RC"
+case "$OUT" in *"on the host"*) pass ;; *) fail "refusal explains host-side config restore — got '$OUT'" ;; esac
+assert_eq "restore --with-config refused: DB untouched" "4" \
+    "$(sqlite3 "$D/data/meshcore.db" 'SELECT COUNT(*) FROM transmissions')"
+mv "$D/config.json.parked" "$D/data/config.json"
+
 run_restore "$NAME" --with-config
 assert_eq "restore --with-config: exit 0" "0" "$RC"
 assert_eq "restore --with-config: config restored" '{"port": 3000}' "$(cat "$D/data/config.json")"
+
+# ----- documented Watchtower hook label is fail-closed -------------------------
+# Watchtower only skips an update on exit 75; any other failure lets the update
+# proceed WITHOUT a backup. Run the label command exactly as published in
+# docs/backups.md against a missing, crashing, refusing and succeeding script.
+LABEL_CMD="$(sed -n 's/.*lifecycle\.pre-update=\(.*\)"$/\1/p' "$REPO_ROOT/docs/backups.md" | head -1)"
+assert_true "docs publish a pre-update label" test -n "$LABEL_CMD"
+HOOKDIR="$TMP_ROOT/hook"
+mkdir -p "$HOOKDIR"
+run_label() { # $1 = script body or "missing"; prints exit code
+    rm -f "$HOOKDIR/pre-update-backup.sh"
+    if [ "$1" != "missing" ]; then
+        printf '#!/bin/sh\n%s\n' "$1" > "$HOOKDIR/pre-update-backup.sh"
+        chmod +x "$HOOKDIR/pre-update-backup.sh"
+    fi
+    sh -c "$(printf '%s' "$LABEL_CMD" | sed "s#/app/scripts#$HOOKDIR#g")" >/dev/null 2>&1
+    echo $?
+}
+assert_eq "label: script missing (old image) -> skip" "75" "$(run_label missing)"
+assert_eq "label: script crashes -> skip"             "75" "$(run_label 'exit 3')"
+assert_eq "label: script refuses -> skip"             "75" "$(run_label 'exit 75')"
+assert_eq "label: backup succeeds -> update"          "0"  "$(run_label 'exit 0')"
 
 # ----- image wiring ------------------------------------------------------------
 # The hook talks to supervisord over this socket; every config variant the
