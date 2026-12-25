@@ -47,7 +47,8 @@ type IngestorStatsSnapshot struct {
 	// WriterPerf is the per-component SQLite writer-lock latency
 	// snapshot (#1340) — wait_ms / hold_ms / contention_total tagged
 	// by component (neighbor_builder, mqtt_handler, prune_packets,
-	// prune_observers, prune_metrics, vacuum). Surfaced by the server
+	// prune_observers, prune_metrics, prune_dropped,
+	// prune_client_receptions, vacuum). Surfaced by the server
 	// via /api/perf/write-sources under .writer_perf. Optional —
 	// older ingestor builds don't publish this field.
 	WriterPerf map[string]WriterStatsSnapshot `json:"writer_perf,omitempty"`

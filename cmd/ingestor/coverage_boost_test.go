@@ -1,6 +1,7 @@
 package main
 
 import (
+	"context"
 	"crypto/hmac"
 	"crypto/sha256"
 	"encoding/hex"
@@ -1199,7 +1200,7 @@ func TestRemoveStaleObservers(t *testing.T) {
 		t.Fatal(err)
 	}
 
-	removed, err := store.RemoveStaleObservers(14)
+	removed, err := store.RemoveStaleObservers(context.Background(), 14)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -1238,7 +1239,7 @@ func TestRemoveStaleObservers(t *testing.T) {
 func TestRemoveStaleObserversNone(t *testing.T) {
 	store := newTestStore(t)
 
-	removed, err := store.RemoveStaleObservers(14)
+	removed, err := store.RemoveStaleObservers(context.Background(), 14)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -1262,7 +1263,7 @@ func TestRemoveStaleObserversKeepForever(t *testing.T) {
 	}
 
 	// observerDays = -1 means keep forever
-	removed, err := store.RemoveStaleObservers(-1)
+	removed, err := store.RemoveStaleObservers(context.Background(), -1)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -1302,7 +1303,7 @@ func TestRemoveStaleObserversReactivation(t *testing.T) {
 		t.Fatal(err)
 	}
 
-	removed, err := store.RemoveStaleObservers(14)
+	removed, err := store.RemoveStaleObservers(context.Background(), 14)
 	if err != nil {
 		t.Fatal(err)
 	}

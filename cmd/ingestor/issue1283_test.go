@@ -1,6 +1,7 @@
 package main
 
 import (
+	"context"
 	"database/sql"
 	"path/filepath"
 	"testing"
@@ -35,7 +36,7 @@ func TestIngestorPruneOldPackets(t *testing.T) {
 		}
 	}
 
-	n, err := store.PruneOldPackets(5)
+	n, err := store.PruneOldPackets(context.Background(), 5)
 	if err != nil {
 		t.Fatalf("PruneOldPackets: %v", err)
 	}

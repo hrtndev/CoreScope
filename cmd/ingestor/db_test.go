@@ -1,6 +1,7 @@
 package main
 
 import (
+	"context"
 	"database/sql"
 	"encoding/json"
 	"fmt"
@@ -1920,7 +1921,7 @@ func TestPruneOldMetrics(t *testing.T) {
 	store.db.Exec("INSERT INTO observer_metrics (observer_id, timestamp, noise_floor) VALUES (?, ?, ?)", "obs1", oldTs, -110.0)
 	store.db.Exec("INSERT INTO observer_metrics (observer_id, timestamp, noise_floor) VALUES (?, ?, ?)", "obs1", newTs, -112.0)
 
-	n, err := store.PruneOldMetrics(30)
+	n, err := store.PruneOldMetrics(context.Background(), 30)
 	if err != nil {
 		t.Fatalf("PruneOldMetrics: %v", err)
 	}

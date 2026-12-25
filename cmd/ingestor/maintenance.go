@@ -1,6 +1,7 @@
 package main
 
 import (
+	"context"
 	"database/sql"
 	"encoding/json"
 	"fmt"
@@ -10,73 +11,173 @@ import (
 	"github.com/meshcore-analyzer/dbschema"
 )
 
+// ─── Batched retention deletes (#41) ───────────────────────────────────────
+//
+// Every retention DELETE runs in bounded batches, each batch its own
+// writer-locked statement/transaction. This matters because the ingestor
+// has a single SQLite connection and every writer (including the MQTT
+// insert path) serialises on writerMu: one unbounded DELETE over a large,
+// cold DB held the writer for 1h+, grew the WAL by GBs, and lost all
+// progress when the process restarted mid-prune. With batches:
+//   - committed batches survive a restart (the next run resumes),
+//   - the WAL can checkpoint between batches,
+//   - ingest writes interleave between batches.
+
+// pruneBatchSize bounds the rows deleted per batch for single-table
+// retention deletes. Vars so tests can shrink them.
+var pruneBatchSize = 5000
+
+// prunePacketBatchSize bounds transmissions deleted per batch. Each
+// transmission carries its observations (often dozens), so this is
+// smaller than pruneBatchSize to keep one batch's writer hold short.
+var prunePacketBatchSize = 1000
+
+// pruneProgressEvery logs a progress line every N batches so operators
+// can see a long prune moving.
+const pruneProgressEvery = 50
+
+// pruneMaxYield caps the pause between batches (see pruneYield).
+const pruneMaxYield = time.Second
+
+// pruneBatchHook, when non-nil, runs after every committed batch, outside
+// writerMu. Test-only seam; nil in production.
+var pruneBatchHook func(component string, total int64)
+
+// pruneYield pauses between batches for as long as the last batch held
+// the writer (capped at pruneMaxYield), so ingest gets at least half of
+// the writer's time while a large prune runs. Returns early with the
+// context's error on shutdown.
+func pruneYield(ctx context.Context, batchDur time.Duration) error {
+	if batchDur > pruneMaxYield {
+		batchDur = pruneMaxYield
+	}
+	t := time.NewTimer(batchDur)
+	defer t.Stop()
+	select {
+	case <-ctx.Done():
+		return ctx.Err()
+	case <-t.C:
+		return nil
+	}
+}
+
+// runPruneBatches calls batch until it deletes fewer than batchSize rows,
+// the context is cancelled, or it fails. batch must delete at most
+// batchSize rows in a single writer-locked statement or transaction and
+// return how many it deleted. Returns the total deleted; on cancellation
+// the total so far plus ctx.Err() (committed batches stay deleted).
+func runPruneBatches(ctx context.Context, label string, batchSize int, batch func() (int64, error)) (int64, error) {
+	var total int64
+	for batches := 1; ; batches++ {
+		if err := ctx.Err(); err != nil {
+			return total, err
+		}
+		start := time.Now()
+		n, err := batch()
+		if err != nil {
+			return total, err
+		}
+		total += n
+		if pruneBatchHook != nil {
+			pruneBatchHook(label, total)
+		}
+		if n < int64(batchSize) {
+			return total, nil
+		}
+		if batches%pruneProgressEvery == 0 {
+			log.Printf("[prune] %s: deleted %d rows so far…", label, total)
+		}
+		if err := pruneYield(ctx, time.Since(start)); err != nil {
+			return total, err
+		}
+	}
+}
+
+// deleteInBatches runs a bounded single-statement DELETE repeatedly. query
+// must end in "LIMIT ?" (inside a rowid/id subquery); the batch size is
+// appended as the last argument.
+func (s *Store) deleteInBatches(ctx context.Context, component, query string, args ...interface{}) (int64, error) {
+	batchArgs := append(append([]interface{}{}, args...), pruneBatchSize)
+	return runPruneBatches(ctx, component, pruneBatchSize, func() (int64, error) {
+		res, err := s.WriterExec(component, query, batchArgs...)
+		if err != nil {
+			return 0, err
+		}
+		return res.RowsAffected()
+	})
+}
+
 // PruneOldPackets deletes transmissions (and their child observations)
-// older than `days`. Returns count of transmissions deleted.
+// older than `days`, in batches of prunePacketBatchSize transmissions.
+// Returns count of transmissions deleted. On cancellation it returns the
+// count deleted so far and ctx.Err().
 //
 // Owned by the ingestor per #1283: the writer process is the only one
 // allowed to hold the DB write lock; previously this lived in
 // cmd/server/db.go and raced ingestor INSERTs (SQLITE_BUSY).
-func (s *Store) PruneOldPackets(days int) (int64, error) {
+func (s *Store) PruneOldPackets(ctx context.Context, days int) (int64, error) {
 	if days <= 0 {
 		return 0, nil
 	}
 	cutoff := time.Now().UTC().AddDate(0, 0, -days).Format(time.RFC3339)
 
-	// Tagged for writer-perf visibility (#1340).
-	var n int64
-	err := s.WriterTx("prune_packets", func(tx *sql.Tx) error {
-		// Delete child observations first (no CASCADE in SQLite).
-		if _, err := tx.Exec(`DELETE FROM observations WHERE transmission_id IN (
-			SELECT id FROM transmissions WHERE first_seen < ?
-		)`, cutoff); err != nil {
-			return fmt.Errorf("prune observations: %w", err)
-		}
+	// Both statements select the same victims: the oldest N by
+	// (first_seen, id). id is unique, so the order is total and — inside
+	// one transaction on our single connection — both subqueries return
+	// the identical set. Walks idx_transmissions_first_seen.
+	const victims = `SELECT id FROM transmissions WHERE first_seen < ? ORDER BY first_seen, id LIMIT ?`
 
-		res, err := tx.Exec(`DELETE FROM transmissions WHERE first_seen < ?`, cutoff)
-		if err != nil {
-			return fmt.Errorf("prune transmissions: %w", err)
-		}
-		n, _ = res.RowsAffected()
-		return nil
+	n, err := runPruneBatches(ctx, "prune_packets", prunePacketBatchSize, func() (int64, error) {
+		var deleted int64
+		// Tagged for writer-perf visibility (#1340).
+		err := s.WriterTx("prune_packets", func(tx *sql.Tx) error {
+			// Delete child observations first (no CASCADE in SQLite).
+			if _, err := tx.Exec(`DELETE FROM observations WHERE transmission_id IN (`+victims+`)`,
+				cutoff, prunePacketBatchSize); err != nil {
+				return fmt.Errorf("prune observations: %w", err)
+			}
+			res, err := tx.Exec(`DELETE FROM transmissions WHERE id IN (`+victims+`)`,
+				cutoff, prunePacketBatchSize)
+			if err != nil {
+				return fmt.Errorf("prune transmissions: %w", err)
+			}
+			deleted, _ = res.RowsAffected()
+			return nil
+		})
+		return deleted, err
 	})
-	if err != nil {
-		return 0, err
-	}
 	if n > 0 {
 		log.Printf("[prune] deleted %d transmissions older than %d days", n, days)
 	}
-	return n, nil
+	return n, err
 }
 
 // PruneOldClientReceptions deletes mobile client-RX coverage rows older than
-// `days` (by rx_at), and client_observers (companion names) whose last_seen has
-// aged out. This bounds the otherwise-unbounded client_receptions table the
-// opt-in coverage feature feeds. 0 disables. Owned by the ingestor writer
-// (#1283). Returns the number of client_receptions rows deleted.
-func (s *Store) PruneOldClientReceptions(days int) (int64, error) {
+// `days` (by rx_at, batched), and client_observers (companion names) whose
+// last_seen has aged out. This bounds the otherwise-unbounded
+// client_receptions table the opt-in coverage feature feeds. 0 disables.
+// Owned by the ingestor writer (#1283). Returns the number of
+// client_receptions rows deleted.
+func (s *Store) PruneOldClientReceptions(ctx context.Context, days int) (int64, error) {
 	if days <= 0 {
 		return 0, nil
 	}
 	cutoff := time.Now().UTC().AddDate(0, 0, -days).Format(time.RFC3339)
 
-	var n int64
-	err := s.WriterTx("prune_client_receptions", func(tx *sql.Tx) error {
-		res, err := tx.Exec(`DELETE FROM client_receptions WHERE rx_at < ?`, cutoff)
-		if err != nil {
-			return fmt.Errorf("prune client_receptions: %w", err)
-		}
-		n, _ = res.RowsAffected()
-		// Drop companion name rows not refreshed within the window.
-		if _, err := tx.Exec(`DELETE FROM client_observers WHERE last_seen < ?`, cutoff); err != nil {
-			return fmt.Errorf("prune client_observers: %w", err)
-		}
-		return nil
-	})
-	if err != nil {
-		return 0, err
-	}
+	n, err := s.deleteInBatches(ctx, "prune_client_receptions",
+		`DELETE FROM client_receptions WHERE id IN (
+			SELECT id FROM client_receptions WHERE rx_at < ? LIMIT ?)`, cutoff)
 	if n > 0 {
 		log.Printf("[prune] deleted %d client_receptions older than %d days", n, days)
+	}
+	if err != nil {
+		return n, fmt.Errorf("prune client_receptions: %w", err)
+	}
+	// Drop companion name rows not refreshed within the window. One row
+	// per companion device, so this stays a single statement.
+	if _, err := s.WriterExec("prune_client_receptions",
+		`DELETE FROM client_observers WHERE last_seen < ?`, cutoff); err != nil {
+		return n, fmt.Errorf("prune client_observers: %w", err)
 	}
 	return n, nil
 }

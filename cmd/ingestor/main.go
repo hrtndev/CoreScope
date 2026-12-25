@@ -1,6 +1,7 @@
 package main
 
 import (
+	"context"
 	"crypto/hmac"
 	"crypto/sha256"
 	"crypto/tls"
@@ -268,50 +269,15 @@ func main() {
 		log.Printf("Running — %d MQTT source(s) connected", connectedCount)
 	}
 
-	// Node retention: move stale nodes to inactive_nodes on startup
-	nodeDays := cfg.NodeDaysOrDefault()
-	store.MoveStaleNodes(nodeDays)
+	// Status first (#41): /api/mqtt/status reads source statuses from this
+	// per-second stats file (#1120). Start it before the gate so a slow
+	// startup never reports `sources: []`, which looks like a broken broker.
+	// Best-effort; never fatal.
+	StartStatsFileWriter(store, time.Second)
 
-	// Observer retention: remove stale observers on startup
-	observerDays := cfg.ObserverDaysOrDefault()
-	store.RemoveStaleObservers(observerDays)
-
-	// Metrics retention: prune old metrics on startup
-	metricsDays := cfg.MetricsRetentionDays()
-	store.PruneOldMetrics(metricsDays)
-	store.PruneDroppedPackets(metricsDays)
-
-	// Packet (transmissions) retention: previously lived in cmd/server,
-	// moved to ingestor in #1283 to eliminate cross-process write
-	// contention (SQLITE_BUSY). 0 = disabled.
-	packetDays := cfg.PacketDaysOrZero()
-	if packetDays > 0 {
-		if n, err := store.PruneOldPackets(packetDays); err != nil {
-			log.Printf("[prune] error: %v", err)
-		} else if n > 0 {
-			log.Printf("[prune] startup pruned %d transmissions older than %d days", n, packetDays)
-		}
-	}
-
-	// Client-RX coverage retention: bound the opt-in coverage tables (#1727).
-	// Independent of the feature flag, so data persists are reaped even after
-	// the feature is turned off. 0 = disabled.
-	clientRxDays := cfg.ClientRxDaysOrZero()
-	if clientRxDays > 0 {
-		if n, err := store.PruneOldClientReceptions(clientRxDays); err != nil {
-			log.Printf("[prune] error: %v", err)
-		} else if n > 0 {
-			log.Printf("[prune] startup pruned %d client_receptions older than %d days", n, clientRxDays)
-		}
-	}
-
-	vacuumPages := cfg.IncrementalVacuumPages()
-	store.RunIncrementalVacuum(vacuumPages)
-
-	// Gate open: the synchronous startup writes above cannot return until the
-	// single SQLite writer is free, which means any blocking async migration
-	// (e.g. the CREATE INDEX) has finished. WaitForAsyncMigrations() makes that
-	// explicit. Now drain everything the subscription buffered during startup.
+	// Gate open: drain everything the subscription buffered during startup.
+	// WaitForAsyncMigrations() keeps blocking async migrations (e.g. the
+	// CREATE INDEX) ahead of ingest, as before.
 	store.WaitForAsyncMigrations()
 	ingestBuffer.Ready()
 	if d := ingestBuffer.Dropped(); d > 0 {
@@ -320,67 +286,19 @@ func main() {
 		log.Printf("[ingest-buffer] write path ready; draining backlog (0 dropped)")
 	}
 
-	// Daily ticker for node retention
-	retentionTicker := time.NewTicker(1 * time.Hour)
+	// Retention runs after the gate, in the background (#41): once now,
+	// then on each task's interval. Every large delete is batched, so MQTT
+	// inserts interleave instead of waiting behind one huge transaction,
+	// and committed batches survive a restart. Cancelled on shutdown,
+	// between batches.
+	maintCtx, stopMaintenance := context.WithCancel(context.Background())
+	maintDone := make(chan struct{})
 	go func() {
-		for range retentionTicker.C {
-			store.MoveStaleNodes(nodeDays)
-			store.RunIncrementalVacuum(vacuumPages)
-		}
+		defer close(maintDone)
+		runMaintenance(maintCtx, retentionTasks(store, cfg), maintenancePollInterval, func(d time.Duration) {
+			log.Printf("[maintenance] startup retention pass complete in %s", d.Round(time.Millisecond))
+		})
 	}()
-
-	// Daily ticker for observer retention (every 24h, staggered 90s after startup)
-	observerRetentionTicker := time.NewTicker(24 * time.Hour)
-	go func() {
-		time.Sleep(90 * time.Second) // stagger after metrics prune
-		store.RemoveStaleObservers(observerDays)
-		store.RunIncrementalVacuum(vacuumPages)
-		for range observerRetentionTicker.C {
-			store.RemoveStaleObservers(observerDays)
-			store.RunIncrementalVacuum(vacuumPages)
-		}
-	}()
-
-	// Daily ticker for metrics retention (every 24h)
-	metricsRetentionTicker := time.NewTicker(24 * time.Hour)
-	go func() {
-		for range metricsRetentionTicker.C {
-			store.PruneOldMetrics(metricsDays)
-			store.PruneDroppedPackets(metricsDays)
-			store.RunIncrementalVacuum(vacuumPages)
-		}
-	}()
-
-	// Daily ticker for transmission retention (#1283).
-	var packetRetentionTicker *time.Ticker
-	if packetDays > 0 {
-		packetRetentionTicker = time.NewTicker(24 * time.Hour)
-		go func() {
-			for range packetRetentionTicker.C {
-				if n, err := store.PruneOldPackets(packetDays); err != nil {
-					log.Printf("[prune] error: %v", err)
-				} else if n > 0 {
-					store.RunIncrementalVacuum(vacuumPages)
-				}
-			}
-		}()
-		log.Printf("[prune] auto-prune enabled: packets older than %d days will be removed daily", packetDays)
-	}
-
-	// Daily ticker for client-RX coverage retention (#1727).
-	if clientRxDays > 0 {
-		clientRxRetentionTicker := time.NewTicker(24 * time.Hour)
-		go func() {
-			for range clientRxRetentionTicker.C {
-				if n, err := store.PruneOldClientReceptions(clientRxDays); err != nil {
-					log.Printf("[prune] error: %v", err)
-				} else if n > 0 {
-					store.RunIncrementalVacuum(vacuumPages)
-				}
-			}
-		}()
-		log.Printf("[prune] auto-prune enabled: client_receptions older than %d days will be removed daily", clientRxDays)
-	}
 
 	// Hourly WAL checkpoint to prevent unbounded WAL growth.
 	// TRUNCATE resets the WAL file to zero bytes when all frames are flushed;
@@ -468,10 +386,6 @@ func main() {
 		}
 	}()
 
-	// Per-second stats file writer for the server's /api/perf/write-sources
-	// endpoint (#1120). Best-effort; never fatal.
-	StartStatsFileWriter(store, time.Second)
-
 	// Multi-byte capability persister (#1324 follow-up): the server's
 	// analytics cycle publishes a snapshot file via internal/mbcapqueue
 	// (it cannot UPDATE itself, mode=ro since #1289). The ingestor
@@ -510,10 +424,13 @@ func main() {
 	<-sig
 
 	log.Println("Shutting down...")
-	retentionTicker.Stop()
-	metricsRetentionTicker.Stop()
-	if packetRetentionTicker != nil {
-		packetRetentionTicker.Stop()
+	// Stop retention between batches; committed batches stay deleted and
+	// the next start resumes. Bounded wait: a batch is short by design.
+	stopMaintenance()
+	select {
+	case <-maintDone:
+	case <-time.After(maintenanceShutdownTimeout):
+		log.Printf("[maintenance] still running after %s; exiting anyway", maintenanceShutdownTimeout)
 	}
 	statsTicker.Stop()
 	pruneQueueTicker.Stop()

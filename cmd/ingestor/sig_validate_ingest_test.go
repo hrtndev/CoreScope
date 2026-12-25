@@ -1,6 +1,7 @@
 package main
 
 import (
+	"context"
 	"crypto/ed25519"
 	"encoding/binary"
 	"encoding/hex"
@@ -299,7 +300,7 @@ func TestPruneDroppedPackets(t *testing.T) {
 	store.db.Exec(`INSERT INTO dropped_packets (hash, reason, dropped_at) VALUES ('old', 'test', datetime('now', '-60 days'))`)
 	store.db.Exec(`INSERT INTO dropped_packets (hash, reason, dropped_at) VALUES ('new', 'test', datetime('now'))`)
 
-	n, err := store.PruneDroppedPackets(30)
+	n, err := store.PruneDroppedPackets(context.Background(), 30)
 	if err != nil {
 		t.Fatal(err)
 	}

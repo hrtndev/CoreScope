@@ -1221,17 +1221,19 @@ func (s *Store) InsertMetrics(data *MetricsData) error {
 	return nil
 }
 
-// PruneOldMetrics deletes observer_metrics rows older than retentionDays.
-func (s *Store) PruneOldMetrics(retentionDays int) (int64, error) {
+// PruneOldMetrics deletes observer_metrics rows older than retentionDays,
+// in batches (see deleteInBatches). Walks idx_observer_metrics_timestamp.
+func (s *Store) PruneOldMetrics(ctx context.Context, retentionDays int) (int64, error) {
 	cutoff := time.Now().UTC().AddDate(0, 0, -retentionDays).Format(time.RFC3339)
 	// Tagged for /api/perf writer-lock visibility (#1340).
-	result, err := s.instrumentedExec("prune_metrics", `DELETE FROM observer_metrics WHERE timestamp < ?`, cutoff)
-	if err != nil {
-		return 0, fmt.Errorf("prune metrics: %w", err)
-	}
-	n, _ := result.RowsAffected()
+	n, err := s.deleteInBatches(ctx, "prune_metrics",
+		`DELETE FROM observer_metrics WHERE rowid IN (
+			SELECT rowid FROM observer_metrics WHERE timestamp < ? LIMIT ?)`, cutoff)
 	if n > 0 {
 		log.Printf("[metrics] Pruned %d rows older than %d days", n, retentionDays)
+	}
+	if err != nil {
+		return n, fmt.Errorf("prune metrics: %w", err)
 	}
 	return n, nil
 }
@@ -1510,7 +1512,7 @@ func (s *Store) MoveStaleNodes(nodeDays int) (int64, error) {
 // and observer_metrics.observer_id — historical data still references the correct observer.
 // An observer must actively send data to stay listed — being seen by another node does not count.
 // observerDays <= -1 means never remove (keep forever).
-func (s *Store) RemoveStaleObservers(observerDays int) (int64, error) {
+func (s *Store) RemoveStaleObservers(ctx context.Context, observerDays int) (int64, error) {
 	if observerDays <= -1 {
 		return 0, nil // keep forever
 	}
@@ -1522,9 +1524,14 @@ func (s *Store) RemoveStaleObservers(observerDays int) (int64, error) {
 	}
 	removed, _ := result.RowsAffected()
 	if removed > 0 {
-		// Clean up orphaned metrics for now-inactive observers
-		_, _ = s.instrumentedExec("prune_observers", `DELETE FROM observer_metrics WHERE observer_id IN (SELECT id FROM observers WHERE inactive = 1)`)
 		log.Printf("Marked %d observer(s) as inactive (not seen in %d days)", removed, observerDays)
+		// Clean up orphaned metrics for now-inactive observers (batched).
+		if _, err := s.deleteInBatches(ctx, "prune_observers",
+			`DELETE FROM observer_metrics WHERE rowid IN (
+				SELECT rowid FROM observer_metrics
+				WHERE observer_id IN (SELECT id FROM observers WHERE inactive = 1) LIMIT ?)`); err != nil {
+			return removed, fmt.Errorf("prune inactive observer metrics: %w", err)
+		}
 	}
 	return removed, nil
 }
@@ -1554,19 +1561,21 @@ func (s *Store) InsertDroppedPacket(dp *DroppedPacket) error {
 	return nil
 }
 
-// PruneDroppedPackets removes dropped_packets older than retentionDays.
-func (s *Store) PruneDroppedPackets(retentionDays int) (int64, error) {
+// PruneDroppedPackets removes dropped_packets older than retentionDays, in
+// batches (see deleteInBatches).
+func (s *Store) PruneDroppedPackets(ctx context.Context, retentionDays int) (int64, error) {
 	if retentionDays <= 0 {
 		return 0, nil
 	}
 	cutoff := time.Now().UTC().AddDate(0, 0, -retentionDays).Format(time.RFC3339)
-	result, err := s.db.Exec(`DELETE FROM dropped_packets WHERE dropped_at < ?`, cutoff)
-	if err != nil {
-		return 0, fmt.Errorf("prune dropped packets: %w", err)
-	}
-	n, _ := result.RowsAffected()
+	n, err := s.deleteInBatches(ctx, "prune_dropped",
+		`DELETE FROM dropped_packets WHERE id IN (
+			SELECT id FROM dropped_packets WHERE dropped_at < ? LIMIT ?)`, cutoff)
 	if n > 0 {
 		log.Printf("Pruned %d dropped packet(s) older than %d days", n, retentionDays)
+	}
+	if err != nil {
+		return n, fmt.Errorf("prune dropped packets: %w", err)
 	}
 	return n, nil
 }
@@ -1770,7 +1779,8 @@ func BuildPacketData(msg *MQTTPacketMessage, decoded *DecodedPacket, observerID,
 // wait_ms / hold_ms / contention_total histograms, surfaced via
 // /api/perf/write-sources under the "writer_perf" key. Component tags:
 // neighbor_builder, mqtt_handler, prune_packets, prune_observers,
-// prune_metrics, mbcap_persist (deferred — see PR body), vacuum.
+// prune_metrics, prune_dropped, prune_client_receptions,
+// mbcap_persist (deferred — see PR body), vacuum.
 //
 // The single writer connection (SetMaxOpenConns(1)) means writes serialise
 // inside the driver and the wait is invisible to Go. writerMu measures the

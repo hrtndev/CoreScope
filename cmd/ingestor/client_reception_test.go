@@ -1,6 +1,7 @@
 package main
 
 import (
+	"context"
 	"database/sql"
 	"strings"
 	"testing"
@@ -24,10 +25,10 @@ func TestPruneOldClientReceptions(t *testing.T) {
 	s.UpsertClientObserver(testCompanionPK, "Fresh", recent)
 	s.UpsertClientObserver(companion2, "Stale", old)
 
-	if n, _ := s.PruneOldClientReceptions(0); n != 0 {
+	if n, _ := s.PruneOldClientReceptions(context.Background(), 0); n != 0 {
 		t.Fatalf("days=0 must be a no-op, got %d", n)
 	}
-	n, err := s.PruneOldClientReceptions(7)
+	n, err := s.PruneOldClientReceptions(context.Background(), 7)
 	if err != nil {
 		t.Fatal(err)
 	}
